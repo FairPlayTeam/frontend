@@ -25,17 +25,11 @@ type ChannelPageClientProps = {
   initialUser: PublicUser | null;
   initialVideos: UserVideoItem[];
   initialTotalPages?: number;
+  initialNextCursor?: { createdAt: string; publicId: string } | null;
   initialError?: string | null;
 };
 
 const PAGE_SIZE = 10;
-
-function computeHasMore(currentPage: number, totalPages: number | undefined, itemsLength: number) {
-  if (typeof totalPages === "number") {
-    return currentPage < totalPages;
-  }
-  return itemsLength === PAGE_SIZE;
-}
 
 function mergeUniqueVideos(prev: UserVideoItem[], next: UserVideoItem[]) {
   if (next.length === 0) return prev;
@@ -56,7 +50,7 @@ export default function ChannelPageClient({
   username,
   initialUser,
   initialVideos,
-  initialTotalPages,
+  initialNextCursor,
   initialError,
 }: ChannelPageClientProps) {
   const router = useRouter();
@@ -71,9 +65,10 @@ export default function ChannelPageClient({
   });
   const [error, setError] = useState<string | null>(initialError ?? null);
   const [page, setPage] = useState(initialUser ? 1 : 0);
+  const [nextCursor, setNextCursor] = useState(initialNextCursor ?? null);
   const [hasMore, setHasMore] = useState(() => {
     if (!initialUser) return false;
-    return computeHasMore(1, initialTotalPages, initialVideos.length);
+    return Boolean(initialNextCursor);
   });
   const [loadingMore, setLoadingMore] = useState(false);
   const [userListConfig, setUserListConfig] = useState<{
@@ -89,8 +84,21 @@ export default function ChannelPageClient({
   const isReady = state === "ready";
   const isLoading = state === "loading" || state === "idle";
 
-  useEffect(() => {
-    requestSeq.current += 1;
+  const [previousInitial, setPreviousInitial] = useState({
+    username,
+    initialError,
+    initialUser,
+    initialVideos,
+    initialNextCursor,
+  });
+  if (
+    previousInitial.username !== username ||
+    previousInitial.initialError !== initialError ||
+    previousInitial.initialUser !== initialUser ||
+    previousInitial.initialVideos !== initialVideos ||
+    previousInitial.initialNextCursor !== initialNextCursor
+  ) {
+    setPreviousInitial({ username, initialError, initialUser, initialVideos, initialNextCursor });
 
     if (initialError) {
       setUser(null);
@@ -98,36 +106,29 @@ export default function ChannelPageClient({
       setError(initialError);
       setPage(0);
       setHasMore(false);
+      setNextCursor(null);
       setState("error");
-      return;
-    }
-
-    if (initialUser) {
+    } else if (initialUser) {
       setUser(initialUser);
       setVideos(initialVideos);
       setError(null);
       setPage(1);
-      setHasMore(computeHasMore(1, initialTotalPages, initialVideos.length));
+      setHasMore(Boolean(initialNextCursor));
+      setNextCursor(initialNextCursor ?? null);
       setState("ready");
-      return;
-    }
-
-    setUser(null);
-    setVideos([]);
-    setError(null);
-    setPage(0);
-    setHasMore(false);
-    setState("idle");
-  }, [initialError, initialUser, initialVideos, initialTotalPages, username]);
-
-  useEffect(() => {
-    if (!username) {
+    } else {
       setUser(null);
       setVideos([]);
-      setError("User not found");
-      setState("error");
-      return;
+      setError(null);
+      setPage(0);
+      setHasMore(false);
+      setNextCursor(null);
+      setState("idle");
     }
+  }
+
+  useEffect(() => {
+    if (!username) return;
 
     if (!shouldFetchInitial) return;
     const seq = ++requestSeq.current;
@@ -137,22 +138,25 @@ export default function ChannelPageClient({
       setError(null);
 
       try {
-        const [uRes, vsRes] = await Promise.all([
+        const [profileResult, videosResult] = await Promise.allSettled([
           getUser(username),
           getUserVideos(username, 1, PAGE_SIZE),
         ]);
 
         if (requestSeq.current !== seq) return;
 
-        const u = uRes.data;
-        const vs = vsRes.data;
+        if (profileResult.status === "rejected") throw profileResult.reason;
+        const u = profileResult.value.data;
+        const vs = videosResult.status === "fulfilled" ? videosResult.value.data : null;
 
-        setUser(u);
+        setUser({ ...u, videoCount: vs?.pagination?.totalItems ?? null });
         const initial = vs?.videos ?? [];
-        const totalPages = vs?.pagination?.totalPages;
+        const responseCursor = vs?.pagination?.nextCursor as
+          { createdAt: string; publicId: string } | null | undefined;
         setVideos(initial);
         setPage(1);
-        setHasMore(computeHasMore(1, totalPages, initial.length));
+        setNextCursor(responseCursor ?? null);
+        setHasMore(Boolean(responseCursor));
         setState("ready");
       } catch (e: unknown) {
         if (requestSeq.current !== seq) return;
@@ -165,6 +169,9 @@ export default function ChannelPageClient({
     };
 
     run();
+    return () => {
+      requestSeq.current += 1;
+    };
   }, [shouldFetchInitial, username]);
 
   useEffect(() => {
@@ -175,7 +182,7 @@ export default function ChannelPageClient({
     getUser(userUsername)
       .then((res) => {
         if (!active) return;
-        setUser(res.data);
+        setUser((previous) => ({ ...res.data, videoCount: previous?.videoCount ?? null }));
       })
       .catch(() => undefined);
 
@@ -192,16 +199,18 @@ export default function ChannelPageClient({
     const nextPage = page + 1;
 
     try {
-      const vsRes = await getUserVideos(username, nextPage, PAGE_SIZE);
+      const vsRes = await getUserVideos(username, nextPage, PAGE_SIZE, nextCursor);
       if (requestSeq.current !== seq) return;
 
       const vs = vsRes.data;
       const nextVideos = vs?.videos ?? [];
-      const totalPages = vs?.pagination?.totalPages;
+      const responseCursor = vs?.pagination?.nextCursor as
+        { createdAt: string; publicId: string } | null | undefined;
 
       setVideos((prev) => mergeUniqueVideos(prev, nextVideos));
       setPage(nextPage);
-      setHasMore(computeHasMore(nextPage, totalPages, nextVideos.length));
+      setNextCursor(responseCursor ?? null);
+      setHasMore(Boolean(responseCursor));
     } catch {
       if (requestSeq.current !== seq) return;
       setHasMore(false);
@@ -209,7 +218,7 @@ export default function ChannelPageClient({
       if (requestSeq.current !== seq) return;
       setLoadingMore(false);
     }
-  }, [hasMore, isReady, loadingMore, page, username]);
+  }, [hasMore, isReady, loadingMore, nextCursor, page, username]);
 
   const sentinelRef = useInfiniteScroll({
     hasMore,
@@ -252,6 +261,7 @@ export default function ChannelPageClient({
       {bannerUrl ? (
         <div className="relative w-full h-32 md:h-48 lg:h-56 overflow-hidden bg-muted">
           <Image
+            unoptimized
             src={bannerUrl}
             alt={`${user.username} banner`}
             fill
@@ -304,7 +314,8 @@ export default function ChannelPageClient({
                 <div className="flex flex-wrap items-center justify-center md:justify-start gap-6 text-sm">
                   <button
                     type="button"
-                    onClick={() => openUserList("followers")}
+                    disabled
+                    title="Follower list unavailable"
                     aria-label="Open followers list"
                     className="flex items-center gap-1.5 hover:text-foreground transition-colors"
                   >
@@ -314,6 +325,7 @@ export default function ChannelPageClient({
 
                   <button
                     type="button"
+                    disabled={!isMe}
                     onClick={() => openUserList("following")}
                     aria-label="Open following list"
                     className="flex items-center gap-1.5 hover:text-foreground transition-colors"
@@ -323,7 +335,7 @@ export default function ChannelPageClient({
                   </button>
 
                   <div className="flex items-center gap-1.5">
-                    <span className="font-semibold tabular-nums">{user.videoCount}</span>
+                    <span className="font-semibold tabular-nums">{user.videoCount ?? "?"}</span>
                     <span className="text-muted-foreground">Videos</span>
                   </div>
                 </div>

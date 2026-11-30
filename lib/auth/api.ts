@@ -1,6 +1,7 @@
 import axios from "axios";
-import { api } from "@/lib/api";
-import type { User } from "@/lib/users";
+import { api } from "../api";
+import { mapCurrentUserResponse } from "./user";
+import { getUser } from "../users";
 
 export type LoginInput = {
   emailOrUsername: string;
@@ -18,12 +19,28 @@ export type ForgotPasswordInput = {
 };
 
 export type ResetPasswordInput = {
-  token: string;
+  email: string;
+  code: string;
   password: string;
 };
 
 export async function getCurrentUser() {
-  return api.get<User>("/auth/me");
+  const response = await api.get<unknown>("/auth/me");
+  const user = mapCurrentUserResponse(response.data);
+  try {
+    const profileResponse = await getUser(user.username);
+    return {
+      ...response,
+      data: {
+        ...user,
+        createdAt: profileResponse.data.createdAt,
+        followerCount: profileResponse.data.followerCount,
+        followingCount: profileResponse.data.followingCount,
+      },
+    };
+  } catch {
+    return { ...response, data: user };
+  }
 }
 
 export async function login(input: LoginInput) {
@@ -34,11 +51,12 @@ export async function register(input: RegisterInput) {
   return api.post<void>("/auth/register", input);
 }
 
-export async function verifyEmail(token: string) {
-  return axios.get<{ success: boolean }>("/api/auth/verify-email", {
-    params: { token },
-    withCredentials: true,
-  });
+export async function verifyEmail(email: string, code: string) {
+  return axios.post<{ success: boolean }>(
+    "/api/auth/verify-email",
+    { email, code },
+    { withCredentials: true },
+  );
 }
 
 export async function resendVerificationEmail(email: string) {
@@ -52,9 +70,13 @@ export async function requestPasswordReset(input: ForgotPasswordInput) {
 }
 
 export async function resetPassword(input: ResetPasswordInput) {
-  return axios.post<{ message: string; sessionsLoggedOut: number }>("/api/auth/reset-password", input, {
-    withCredentials: true,
-  });
+  return axios.post<{ message: string; sessionsLoggedOut: number }>(
+    "/api/auth/reset-password",
+    input,
+    {
+      withCredentials: true,
+    },
+  );
 }
 
 export async function logout() {

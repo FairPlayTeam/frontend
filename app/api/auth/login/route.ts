@@ -1,3 +1,5 @@
+import { issuedSessionSchema } from "@/lib/auth/user";
+import { isSameOriginRequest } from "@/lib/auth/request-origin";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { getForwardedClientHeaders } from "@/lib/auth/forwarded-client-headers";
@@ -14,6 +16,8 @@ function getApiBaseUrl() {
 }
 
 export async function POST(request: Request) {
+  if (!isSameOriginRequest(request))
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   const payload = await request.json();
   const headers = getForwardedClientHeaders(request.headers);
   headers.set("Content-Type", "application/json");
@@ -33,13 +37,17 @@ export async function POST(request: Request) {
     });
   }
 
-  const data = (await response.json()) as { sessionKey?: string };
-  if (!data.sessionKey) {
-    return NextResponse.json({ error: "Missing session key in login response." }, { status: 502 });
-  }
+  const parsed = issuedSessionSchema.safeParse(await response.json());
+  if (!parsed.success)
+    return NextResponse.json({ error: "Invalid authentication response." }, { status: 502 });
+  const data = parsed.data;
 
   const cookieStore = await cookies();
-  cookieStore.set(AUTH_SESSION_COOKIE, data.sessionKey, getSessionCookieOptions());
+  cookieStore.set(
+    AUTH_SESSION_COOKIE,
+    data.sessionKey,
+    getSessionCookieOptions(new Date(data.session.expiresAt)),
+  );
 
   return NextResponse.json({ success: true });
 }

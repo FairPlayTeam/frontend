@@ -207,7 +207,7 @@ export default function UploadPage() {
     }
   };
 
-  const submitUpload = handleSubmit(onSubmit);
+  const submitUpload: ReturnType<typeof handleSubmit> = (event) => handleSubmit(onSubmit)(event);
   const goToThumbnailStep = handleSubmit(() => setCurrentStep(3));
 
   const isUploading = videoRequest.state === "uploading";

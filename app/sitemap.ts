@@ -1,6 +1,5 @@
 ﻿import type { MetadataRoute } from "next";
 import { SITE_URL } from "@/lib/seo";
-import type { VideosResponse } from "@/lib/video";
 
 const VIDEO_PAGE_SIZE = 50;
 const MAX_VIDEO_PAGES = 50;
@@ -16,15 +15,24 @@ function parseLastModified(value: string | undefined, fallback: Date) {
   return Number.isNaN(date.getTime()) ? fallback : date;
 }
 
-async function fetchVideosPage(apiBase: string, page: number): Promise<VideosResponse | null> {
-  const qs = new URLSearchParams({
-    page: String(page),
-    limit: String(VIDEO_PAGE_SIZE),
-  }).toString();
+type SitemapVideoPage = {
+  videos: Array<{ publicId: string; createdAt: string }>;
+  nextCursor: { createdAt: string; publicId: string } | null;
+};
+
+async function fetchVideosPage(
+  apiBase: string,
+  cursor?: { createdAt: string; publicId: string } | null,
+): Promise<SitemapVideoPage | null> {
+  const query = new URLSearchParams({ limit: String(VIDEO_PAGE_SIZE) });
+  if (cursor) {
+    query.set("cursorCreatedAt", cursor.createdAt);
+    query.set("cursorPublicId", cursor.publicId);
+  }
   let res: Response;
 
   try {
-    res = await fetch(`${apiBase}/videos?${qs}`, {
+    res = await fetch(`${apiBase}/videos?${query}`, {
       next: { revalidate: SITEMAP_REVALIDATE_SECONDS },
     });
   } catch {
@@ -35,7 +43,7 @@ async function fetchVideosPage(apiBase: string, page: number): Promise<VideosRes
     return null;
   }
 
-  return (await res.json()) as VideosResponse;
+  return (await res.json()) as SitemapVideoPage;
 }
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
@@ -68,25 +76,25 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   }
 
   const normalizedApiBase = normalizeApiBase(apiBase);
-  const firstPage = await fetchVideosPage(normalizedApiBase, 1);
+  const firstPage = await fetchVideosPage(normalizedApiBase);
   if (!firstPage?.videos?.length) {
     return staticEntries;
   }
 
-  const totalPages = firstPage.pagination?.totalPages ?? 1;
-  const pagesToFetch = Math.min(totalPages, MAX_VIDEO_PAGES);
   const videos = [...firstPage.videos];
+  let nextCursor = firstPage.nextCursor;
 
-  for (let page = 2; page <= pagesToFetch; page += 1) {
-    const pageData = await fetchVideosPage(normalizedApiBase, page);
+  for (let page = 2; page <= MAX_VIDEO_PAGES && nextCursor; page += 1) {
+    const pageData = await fetchVideosPage(normalizedApiBase, nextCursor);
     if (!pageData?.videos?.length) {
       break;
     }
     videos.push(...pageData.videos);
+    nextCursor = pageData.nextCursor;
   }
 
   const videoEntries: MetadataRoute.Sitemap = videos.map((video) => ({
-    url: `${SITE_URL}/video/${encodeURIComponent(video.id)}`,
+    url: `${SITE_URL}/video/${encodeURIComponent(video.publicId)}`,
     lastModified: parseLastModified(video.createdAt, now),
     changeFrequency: "weekly",
     priority: 0.8,

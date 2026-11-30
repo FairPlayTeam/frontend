@@ -180,7 +180,14 @@ The frontend uses a lightweight BFF-style layer:
 - `app/api/auth/verify-email/route.ts` does the same after email verification
 - `app/api/auth/logout/route.ts` revokes the current backend session before clearing the cookie, so client logout success stays aligned with backend revocation
 - `app/api/proxy/[...path]/route.ts` forwards authenticated API calls and injects the bearer token server-side
-- `app/api/media/[...path]/route.ts` proxies authenticated media requests such as HLS manifests and segments when the media URL originates from the configured API base
+- `app/api/media/[...path]/route.ts` redirects old public-media links to the backend; current adapters use public media URLs directly, preserving HLS relative paths and Range requests
+
+Login and verification responses only expose `{ success: true }` to browser
+JavaScript. Cookie expiry follows the backend session expiry. The generic proxy
+blocks the raw session-issuing routes, and cookie-backed mutations reject requests
+with a different Origin. Current-user mapping is shared by SSR and client code:
+v2 provides a username, not an internal user UUID. Optional profile enrichment
+does not determine whether authentication succeeded.
 
 The auth session-creation handlers also forward client metadata headers such as `user-agent`, `x-forwarded-for`, and `x-real-ip` to the backend. This keeps backend rate limiting and session device/IP history accurate even though login and verification are mediated by the frontend.
 
@@ -301,9 +308,12 @@ The route resolves metadata server-side before hydrating the interactive page cl
 
 Comment deletion follows an explicit contract:
 
-- comments without replies are hard-deleted
-- comments with replies are soft-deleted and kept as `[deleted]` placeholders
-- the delete response exposes a `deletionMode` field so the client does not have to infer behavior from a free-form message
+- the v2 DELETE response is empty (`204`); the backend applies its soft-delete protocol
+- replies and roots without replies disappear from the visible list
+- roots with active replies remain as placeholders, using the explicit `isDeleted` flag
+- literal `[deleted]` content remains an ordinary comment when `isDeleted` is false
+- root comments and oldest-first replies use their own opaque comment cursors
+- comments closed by the backend disable both the root form and reply controls
 
 ### Channel
 
@@ -333,13 +343,21 @@ The upload flow is implemented as a client-side multi-step process:
 3. optionally add a thumbnail
 4. upload and monitor progress
 
-The upload client automatically switches to the chunked backend flow for video files:
+The manual upload client uses:
 
-1. `POST /upload/video-chunks/init`
-2. `POST /upload/video-chunks/:uploadId/chunk`
-3. `POST /upload/video-chunks/:uploadId/complete`
+1. `POST /videos` and the returned `video.publicId`
+2. `POST /videos/:publicId/upload/multipart/init` with `{ sizeBytes }`
+3. optional multipart `PUT .../:uploadSessionId/thumbnail` with the `thumbnail` field
+4. `POST .../:uploadSessionId/parts/sign` with `{ partNumbers }`, immediately before each part
+5. direct object-store PUTs, collecting the exposed `ETag`
+6. `POST .../:uploadSessionId/complete` with `{ parts: [{ partNumber, etag }] }`
 
-Large videos are therefore streamed in multiple requests instead of a single monolithic `video-bundle` request.
+Completed parts are observed through signing requests while a later PUT is in
+flight. Repeating those requests without new verified bytes cannot keep a session
+alive indefinitely. Before completion, failures trigger best-effort abort; after
+completion starts, an ambiguous response is an error and does not trigger a
+destructive abort. Only `completed` counts as success. See [API-V2.md](API-V2.md)
+for recovery and deadline limits.
 
 ### Moderator and Admin
 
@@ -443,10 +461,13 @@ Naming tends to follow:
 
 The project includes a lightweight automated test suite powered by TypeScript compilation plus Node's built-in test runner.
 
-Current coverage focuses on small, critical, pure modules such as:
+Current coverage includes:
 
 - auth session resolution logic
 - safe redirect handling
+- password byte limits, video metadata and comment validation
+- manual adapter serialization and the endpoint-specific pagination cursors
+- id-free user/video responses, multipart observations during slow PUTs, and ambiguous completion
 
 Run the suite with:
 
@@ -454,7 +475,8 @@ Run the suite with:
 npm run test
 ```
 
-This is small for now, but it establishes a real regression net and CI entry point for the most failure-prone control-flow code.
+The manual-client regression checks do not replace browser tests. A real-service
+smoke test and its precise limits are recorded in [API-V2.md](API-V2.md).
 
 ## 13. Security Considerations
 

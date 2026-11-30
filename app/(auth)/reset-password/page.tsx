@@ -1,22 +1,20 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { useRouter, useSearchParams } from "next/navigation";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { MailCheck, ShieldAlert } from "lucide-react";
+import { MailCheck } from "lucide-react";
 import { AuthPageShell } from "@/components/app/auth/auth-page-shell";
 import { AuthPasswordField } from "@/components/app/auth/auth-password-field";
+import { AuthTextField } from "@/components/app/auth/auth-text-field";
 import { PasswordCriteria } from "@/components/app/auth/password-criteria";
 import BackgroundDecoration from "@/components/ui/background-decoration";
 import { Button } from "@/components/ui/button";
 import { useAuthSubmit } from "@/hooks/use-auth-submit";
 import { resetPassword as resetPasswordRequest } from "@/lib/auth/api";
-import {
-  resetPasswordFormSchema,
-  type ResetPasswordFormValues,
-} from "@/lib/auth/forms";
+import { resetPasswordFormSchema, type ResetPasswordFormValues } from "@/lib/auth/forms";
 import { useAuth } from "@/context/auth-context";
 
 function AuthStatusCard({
@@ -70,24 +68,23 @@ export default function ResetPasswordPage() {
   const params = useSearchParams();
   const router = useRouter();
   const { refetchUser } = useAuth();
-  const token = useMemo(() => params.get("token")?.trim() ?? "", [params]);
   const [status, setStatus] = useState<"form" | "success">("form");
 
   const submitResetPassword = useCallback(
     async (values: ResetPasswordFormValues) => {
-      if (!token) {
-        throw new Error("The password reset link is invalid or incomplete.");
+      if (!values.email || !values.code) {
+        throw new Error("Enter your email and the six-digit reset code.");
       }
-
       await resetPasswordRequest({
-        token,
+        email: values.email,
+        code: values.code,
         password: values.password,
       });
 
       await refetchUser();
       setStatus("success");
     },
-    [refetchUser, token],
+    [refetchUser],
   );
 
   const { onSubmit, error, isSubmitting, clearError } = useAuthSubmit<ResetPasswordFormValues>(
@@ -99,17 +96,14 @@ export default function ResetPasswordPage() {
     resolver: zodResolver(resetPasswordFormSchema),
     shouldFocusError: true,
     defaultValues: {
+      email: params.get("email") ?? "",
+      code: params.get("code") ?? "",
       password: "",
       confirmPassword: "",
     },
   });
 
   const passwordValue = useWatch({ control: form.control, name: "password", defaultValue: "" });
-  const isInvalidLink =
-    !token ||
-    error === "Invalid or expired password reset link." ||
-    error === "The password reset link is invalid or incomplete.";
-
   useEffect(() => {
     if (status !== "success") return undefined;
 
@@ -132,20 +126,6 @@ export default function ResetPasswordPage() {
     );
   }
 
-  if (isInvalidLink) {
-    return (
-      <AuthStatusCard
-        icon={<ShieldAlert className="size-10 text-destructive" />}
-        title="Reset link invalid"
-        description="This password reset link is missing, expired, or has already been used. Request a fresh link to continue."
-        primaryHref="/forgot-password"
-        primaryLabel="Request a new link"
-        secondaryHref="/login"
-        secondaryLabel="Back to login"
-      />
-    );
-  }
-
   return (
     <AuthPageShell
       title="Reset Password"
@@ -159,6 +139,24 @@ export default function ResetPasswordPage() {
       error={error}
       errorId="reset-password-form-error"
     >
+      <AuthTextField
+        id="email"
+        label="Email"
+        type="email"
+        placeholder="you@example.com"
+        autoComplete="email"
+        registration={form.register("email", { onChange: clearError })}
+        error={form.formState.errors.email?.message}
+      />
+      <AuthTextField
+        id="code"
+        label="Reset code"
+        type="text"
+        placeholder="123456"
+        autoComplete="one-time-code"
+        registration={form.register("code", { onChange: clearError })}
+        error={form.formState.errors.code?.message}
+      />
       <AuthPasswordField
         id="password"
         label="New password"

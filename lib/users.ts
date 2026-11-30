@@ -1,5 +1,8 @@
-import { api } from "@/lib/api";
-import { Pagination } from "@/lib/video";
+import { api } from "./api";
+import { toPublicMediaUrl } from "./api-path";
+import type { Pagination } from "./video";
+import { currentUserResponseSchema, type ApiAuthUser } from "./auth/user";
+import { passwordInputSchema } from "./auth/password";
 export type UserRole = "user" | "moderator" | "admin";
 
 export interface User {
@@ -11,19 +14,12 @@ export interface User {
   bannerUrl?: string | null;
   bio?: string | null;
   role: UserRole;
-  isActive?: boolean;
-  isVerified: boolean;
-  isBanned?: boolean;
-  banReasonPrivate?: string | null;
-  bannedAt?: string | null;
-  createdAt: string;
-  updatedAt?: string;
-  lastLogin?: string | null;
+  isVerified?: boolean;
+  createdAt?: string;
 
-  followerCount: number;
-  followingCount: number;
+  followerCount?: number;
+  followingCount?: number;
   videoCount?: number;
-  totalViews: string;
 }
 
 export type BaseUser = {
@@ -42,7 +38,7 @@ export type PublicUser = {
   bio: string | null;
   followerCount: number;
   followingCount: number;
-  videoCount: number;
+  videoCount: number | null;
   createdAt: string;
   isFollowing?: boolean;
 };
@@ -75,12 +71,13 @@ export type MyVideoItem = {
   description: string | null;
   createdAt: string;
   thumbnailUrl: string | null;
-  viewCount: string;
+  viewCount: string | null;
   avgRating: number;
   ratingsCount: number;
-  visibility: "public" | "unlisted" | "private";
-  processingStatus: "uploading" | "processing" | "done" | "failed";
+  visibility: "public" | "unlisted";
+  processingStatus: "draft" | "uploading" | "queued" | "processing" | "ready" | "failed";
   moderationStatus: "pending" | "approved" | "rejected";
+  deletionRequestedAt: string | null;
 };
 
 export type MyVideosResponse = {
@@ -89,14 +86,13 @@ export type MyVideosResponse = {
 };
 
 export type UpdateProfileData = {
-  username?: string;
-  displayName?: string;
-  bio?: string;
+  displayName?: string | null;
+  bio?: string | null;
 };
 
 export type Session = {
   id: string;
-  sessionKey: string;
+  sessionKeySuffix?: string | null;
   ipAddress?: string | null;
   deviceInfo: string | null;
   lastUsedAt: string;
@@ -108,19 +104,134 @@ export type Session = {
 type SessionsResponse = {
   sessions: Session[];
   total: number;
+  nextCursor?: { lastUsedAt: string; id: string } | null;
 };
 
-export async function getUser(idOrUsername: string) {
-  return api.get<PublicUser>(`/user/${encodeURIComponent(idOrUsername)}`);
+type ApiPublicProfile = {
+  username: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+  bannerUrl: string | null;
+  bio: string | null;
+  followerCount: number;
+  followingCount: number;
+  isFollowing: boolean;
+  createdAt: string;
+};
+
+type ApiPublicProfileResponse = { profile: ApiPublicProfile };
+
+type ApiPublicVideo = {
+  publicId: string;
+  title: string;
+  createdAt: string;
+  thumbnailPath: string | null;
+  viewCount: number;
+  duration: number | null;
+};
+
+type ApiPublicVideosResponse = {
+  videos: ApiPublicVideo[];
+  total: number;
+  nextCursor: { createdAt: string; publicId: string } | null;
+};
+
+type ApiMyVideosResponse = {
+  videos: Array<{
+    publicId: string;
+    title: string;
+    description: string | null;
+    createdAt: string;
+    thumbnailPath: string | null;
+    ratingAverage: number;
+    ratingCount: number;
+    visibility: "public" | "unlisted";
+    processingStatus: "draft" | "uploading" | "queued" | "processing" | "ready" | "failed";
+    moderationStatus: "pending" | "approved" | "rejected";
+    deletionRequestedAt: string | null;
+  }>;
+  total: number;
+  nextCursor: { createdAt: string; publicId: string } | null;
+};
+
+function createPagination(
+  page: number,
+  limit: number,
+  total: number,
+  itemsReturned: number,
+  nextCursor?: Pagination["nextCursor"],
+): Pagination {
+  return {
+    page,
+    limit,
+    totalItems: total,
+    totalPages: Math.max(1, Math.ceil(total / limit)),
+    itemsReturned,
+    nextCursor,
+  };
 }
 
-export async function getUserVideos(idOrUsername: string, page = 1, limit = 20) {
-  const qs = new URLSearchParams({
-    page: String(page),
-    limit: String(limit),
-  }).toString();
+function mapPublicProfile(profile: ApiPublicProfile): PublicUser {
+  return {
+    id: profile.username,
+    username: profile.username,
+    displayName: profile.displayName,
+    avatarUrl: toPublicMediaUrl(profile.avatarUrl),
+    bannerUrl: toPublicMediaUrl(profile.bannerUrl),
+    bio: profile.bio,
+    followerCount: profile.followerCount,
+    followingCount: profile.followingCount,
+    videoCount: null,
+    createdAt: profile.createdAt,
+    isFollowing: profile.isFollowing,
+  };
+}
 
-  return api.get<UserVideosResponse>(`/user/${encodeURIComponent(idOrUsername)}/videos?${qs}`);
+function mapPublicVideos(data: ApiPublicVideosResponse, page: number, limit: number) {
+  const videos: UserVideoItem[] = data.videos.map((video) => ({
+    id: video.publicId,
+    title: video.title,
+    description: null,
+    createdAt: video.createdAt,
+    viewCount: String(video.viewCount),
+    thumbnailUrl: toPublicMediaUrl(video.thumbnailPath),
+    duration: video.duration,
+  }));
+
+  return {
+    videos,
+    pagination: createPagination(page, limit, data.total, videos.length, data.nextCursor),
+  };
+}
+
+function appendPublicVideoCursor(
+  q: URLSearchParams,
+  cursor?: { createdAt: string; publicId: string } | null,
+) {
+  if (!cursor) return;
+  q.set("cursorCreatedAt", cursor.createdAt);
+  q.set("cursorPublicId", cursor.publicId);
+}
+
+export async function getUser(idOrUsername: string) {
+  const response = await api.get<ApiPublicProfileResponse>(
+    `/profiles/${encodeURIComponent(idOrUsername)}`,
+  );
+  return { ...response, data: mapPublicProfile(response.data.profile) };
+}
+
+export async function getUserVideos(
+  idOrUsername: string,
+  page = 1,
+  limit = 20,
+  cursor?: { createdAt: string; publicId: string } | null,
+) {
+  const q = new URLSearchParams({ limit: String(limit) });
+  appendPublicVideoCursor(q, cursor);
+  const response = await api.get<ApiPublicVideosResponse>(
+    `/profiles/${encodeURIComponent(idOrUsername)}/videos?${q}`,
+  );
+  return { ...response, data: mapPublicVideos(response.data, page, limit) };
 }
 
 export async function getUserServer(
@@ -132,7 +243,7 @@ export async function getUserServer(
     throw new Error("env variable NEXT_PUBLIC_API_BASE_URL is not defined");
   }
 
-  const res = await fetch(`${apiBase}/user/${encodeURIComponent(idOrUsername)}`, init);
+  const res = await fetch(`${apiBase}/profiles/${encodeURIComponent(idOrUsername)}`, init);
   const status = res.status;
 
   if (status === 404) {
@@ -143,7 +254,8 @@ export async function getUserServer(
     return { data: null, status };
   }
 
-  return { data: (await res.json()) as PublicUser, status };
+  const data = (await res.json()) as ApiPublicProfileResponse;
+  return { data: mapPublicProfile(data.profile), status };
 }
 
 export async function getUserVideosServer(
@@ -157,93 +269,130 @@ export async function getUserVideosServer(
     throw new Error("env variable NEXT_PUBLIC_API_BASE_URL is not defined");
   }
 
-  const qs = new URLSearchParams({
-    page: String(page),
-    limit: String(limit),
-  }).toString();
+  const qs = new URLSearchParams({ limit: String(limit) }).toString();
 
-  const res = await fetch(`${apiBase}/user/${encodeURIComponent(idOrUsername)}/videos?${qs}`, init);
+  const res = await fetch(
+    `${apiBase}/profiles/${encodeURIComponent(idOrUsername)}/videos?${qs}`,
+    init,
+  );
   const status = res.status;
 
   if (!res.ok) {
     return { data: null, status };
   }
 
-  return { data: (await res.json()) as UserVideosResponse, status };
+  return {
+    data: mapPublicVideos((await res.json()) as ApiPublicVideosResponse, page, limit),
+    status,
+  };
 }
 
-export async function getMyVideos(page = 1, limit = 20) {
-  const qs = new URLSearchParams({
-    page: String(page),
-    limit: String(limit),
-  }).toString();
-
-  return api.get<MyVideosResponse>(`/videos/my?${qs}`);
+export async function getMyVideos(
+  page = 1,
+  limit = 20,
+  cursor?: { createdAt: string; publicId: string } | null,
+) {
+  const q = new URLSearchParams({ limit: String(limit) });
+  if (cursor) {
+    q.set("cursorCreatedAt", cursor.createdAt);
+    q.set("cursorPublicId", cursor.publicId);
+  }
+  const response = await api.get<ApiMyVideosResponse>(`/videos/me?${q}`);
+  const videos: MyVideoItem[] = response.data.videos.map((video) => ({
+    id: video.publicId,
+    title: video.title,
+    description: video.description,
+    createdAt: video.createdAt,
+    thumbnailUrl: toPublicMediaUrl(video.thumbnailPath),
+    viewCount: null,
+    avgRating: video.ratingAverage,
+    ratingsCount: video.ratingCount,
+    visibility: video.visibility,
+    processingStatus: video.processingStatus,
+    moderationStatus: video.moderationStatus,
+    deletionRequestedAt: video.deletionRequestedAt,
+  }));
+  return {
+    ...response,
+    data: {
+      videos,
+      pagination: createPagination(
+        page,
+        limit,
+        response.data.total,
+        videos.length,
+        response.data.nextCursor,
+      ),
+    },
+  };
 }
 
-export async function getFollowers(idOrUsername: string, page = 1, limit = 20) {
-  const qs = new URLSearchParams({
-    page: String(page),
-    limit: String(limit),
-  }).toString();
-
-  const res = await api.get<{
-    followers: BaseUser[];
-    pagination: PagedUsers["pagination"];
-  }>(`/user/${encodeURIComponent(idOrUsername)}/followers?${qs}`);
-
-  return res;
-}
-
-export async function getFollowing(idOrUsername: string, page = 1, limit = 20) {
-  const qs = new URLSearchParams({
-    page: String(page),
-    limit: String(limit),
-  }).toString();
-
-  const res = await api.get<{
-    following: BaseUser[];
-    pagination: PagedUsers["pagination"];
-  }>(`/user/${encodeURIComponent(idOrUsername)}/following?${qs}`);
-
-  return res;
+export async function getMyFollowing(limit = 20, cursor?: string | null) {
+  const q = new URLSearchParams({ limit: String(limit) });
+  if (cursor) q.set("cursor", cursor);
+  const response = await api.get<{
+    profiles: Array<Omit<BaseUser, "id"> & { followedAt: string }>;
+    total: number;
+    nextCursor: string | null;
+  }>(`/profiles/me/following?${q}`);
+  return {
+    ...response,
+    data: {
+      following: response.data.profiles.map((profile) => ({
+        ...profile,
+        id: profile.username,
+        avatarUrl: toPublicMediaUrl(profile.avatarUrl),
+      })),
+      total: response.data.total,
+      nextCursor: response.data.nextCursor,
+    },
+  };
 }
 
 export async function followUser(idOrUsername: string) {
-  return api.post<void>(`/user/${encodeURIComponent(idOrUsername)}/follow`);
+  return api.post<void>(`/profiles/${encodeURIComponent(idOrUsername)}/follow`);
 }
 
 export async function unfollowUser(idOrUsername: string) {
-  return api.delete<void>(`/user/${encodeURIComponent(idOrUsername)}/follow`);
+  return api.delete<void>(`/profiles/${encodeURIComponent(idOrUsername)}/follow`);
 }
 
 export async function updateProfile(data: UpdateProfileData) {
-  return api.patch<PublicUser>("/auth/me", data);
+  return api.patch<{ message: string; user: Omit<ApiAuthUser, "avatarUrl" | "bannerUrl"> }>(
+    "/auth/me",
+    data,
+  );
 }
 
-export async function getSessions() {
-  return api.get<SessionsResponse>("/auth/sessions");
+export async function getSessions(cursor?: { lastUsedAt: string; id: string } | null) {
+  const query = new URLSearchParams({ limit: "20" });
+  if (cursor) {
+    query.set("cursorLastUsedAt", cursor.lastUsedAt);
+    query.set("cursorId", cursor.id);
+  }
+  return api.get<SessionsResponse>(`/auth/sessions?${query}`);
 }
 
 export async function revokeSession(sessionId: string) {
   return api.delete<void>(`/auth/sessions/${sessionId}`);
 }
 
-export async function logoutAllSessions() {
-  return api.delete<{ message: string; sessionsLoggedOut: number }>("/auth/sessions/all");
+export async function logoutAllSessions(currentPassword: string) {
+  passwordInputSchema.min(1).parse(currentPassword);
+  return api.delete<{ message: string; sessionsLoggedOut: number }>("/auth/sessions/all", {
+    data: { currentPassword },
+  });
 }
 
-export async function logoutOtherSessions() {
-  return api.delete<{ message: string; sessionsLoggedOut: number }>("/auth/sessions/others/all");
+export async function logoutOtherSessions(currentPassword: string) {
+  passwordInputSchema.min(1).parse(currentPassword);
+  return api.delete<{ message: string; sessionsLoggedOut: number }>("/auth/sessions/others/all", {
+    data: { currentPassword },
+  });
 }
 
 export async function logoutCurrentSession(): Promise<void> {
-  const { data } = await getSessions();
-  const currentSession = data.sessions.find((s) => s.isCurrent);
-
-  if (!currentSession) {
-    throw new Error("No current session found");
-  }
-
-  await revokeSession(currentSession.id);
+  const { data } = await api.get<unknown>("/auth/me");
+  const { session } = currentUserResponseSchema.parse(data);
+  await revokeSession(session.id);
 }

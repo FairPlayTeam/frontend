@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  forgotPasswordFormSchema,
-  resetPasswordFormSchema,
-} from "../../../lib/auth/forms";
+import { forgotPasswordFormSchema, resetPasswordFormSchema } from "../../../lib/auth/forms";
 
 test("forgotPasswordFormSchema trims and normalizes the email", () => {
   const result = forgotPasswordFormSchema.parse({
@@ -15,6 +12,8 @@ test("forgotPasswordFormSchema trims and normalizes the email", () => {
 
 test("resetPasswordFormSchema rejects mismatched confirmation", () => {
   const result = resetPasswordFormSchema.safeParse({
+    email: "a@example.test",
+    code: "123456",
     password: "Secure1!",
     confirmPassword: "Secure2!",
   });

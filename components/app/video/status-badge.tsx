@@ -1,24 +1,39 @@
 import { cn } from "@/lib/utils";
 
-type BadgeLabel = "rejected" | "processing" | "public" | "private" | "unlisted" | "pending";
+type BadgeLabel =
+  | "rejected"
+  | "draft"
+  | "uploading"
+  | "queued"
+  | "processing"
+  | "failed"
+  | "public"
+  | "private"
+  | "unlisted"
+  | "pending"
+  | "deletion scheduled";
 
 interface StatusBadgesProps {
   visibility: "private" | "unlisted" | "public";
   moderationStatus: "rejected" | "pending" | "approved";
-  processingStatus: "uploading" | "processing" | "done" | "failed";
+  processingStatus: "draft" | "uploading" | "queued" | "processing" | "ready" | "failed";
+  deletionRequestedAt?: string | null;
 }
 
 export function StatusBadges({
   visibility,
   moderationStatus,
   processingStatus,
+  deletionRequestedAt,
 }: StatusBadgesProps) {
   let label: BadgeLabel;
 
-  if (moderationStatus === "rejected") {
+  if (deletionRequestedAt) {
+    label = "deletion scheduled";
+  } else if (moderationStatus === "rejected") {
     label = "rejected";
-  } else if (processingStatus !== "done") {
-    label = "processing";
+  } else if (processingStatus !== "ready") {
+    label = processingStatus;
   } else if (moderationStatus === "pending") {
     label = "pending";
   } else if (visibility === "private") {
@@ -36,6 +51,11 @@ export function StatusBadges({
           className={cn(
             "size-2 rounded-full",
             label === "rejected" && "bg-red-500",
+            label === "deletion scheduled" && "bg-red-500",
+            label === "failed" && "bg-red-500",
+            label === "draft" && "bg-slate-500",
+            label === "uploading" && "bg-blue-500",
+            label === "queued" && "bg-yellow-500",
             label === "processing" && "bg-yellow-500",
             label === "pending" && "bg-yellow-500",
             label === "private" && "bg-blue-500",

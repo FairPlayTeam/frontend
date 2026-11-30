@@ -20,6 +20,8 @@ import { Separator } from "@/components/ui/separator";
 import { getSessions, revokeSession, Session, User } from "@/lib/users";
 
 export default function AccountTab({ user }: { user: User }) {
+  const [nextCursor, setNextCursor] = useState<{ lastUsedAt: string; id: string } | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [isLoadingSessions, setIsLoadingSessions] = useState(true);
   const [sessionToRevoke, setSessionToRevoke] = useState<Session | null>(null);
@@ -32,6 +34,7 @@ export default function AccountTab({ user }: { user: User }) {
         const res = await getSessions();
         if (!cancelled) {
           setSessions(res.data.sessions);
+          setNextCursor(res.data.nextCursor ?? null);
         }
       } catch {
         if (!cancelled) {
@@ -65,6 +68,24 @@ export default function AccountTab({ user }: { user: User }) {
     }
   };
 
+  const loadMore = async () => {
+    if (!nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const response = await getSessions(nextCursor);
+      setSessions((prev) => [
+        ...prev,
+        ...response.data.sessions.filter(
+          (session) => !prev.some((existing) => existing.id === session.id),
+        ),
+      ]);
+      setNextCursor(response.data.nextCursor ?? null);
+    } catch {
+      toast.error("Failed to load more sessions.");
+    } finally {
+      setLoadingMore(false);
+    }
+  };
   return (
     <div className="md:px-4 space-y-8">
       {/* Account info */}
@@ -77,7 +98,9 @@ export default function AccountTab({ user }: { user: User }) {
           </div>
           <div>
             <p className="text-sm text-muted-foreground mb-1">Member since</p>
-            <p className="font-medium">{format(new Date(user.createdAt), "PPP")}</p>
+            <p className="font-medium">
+              {user.createdAt ? format(new Date(user.createdAt), "PPP") : "Unavailable"}
+            </p>
           </div>
         </div>
       </section>
@@ -147,6 +170,11 @@ export default function AccountTab({ user }: { user: User }) {
         )}
       </section>
 
+      {nextCursor ? (
+        <Button variant="outline" onClick={loadMore} disabled={loadingMore}>
+          {loadingMore ? "Loading..." : "Load more sessions"}
+        </Button>
+      ) : null}
       {/* Confirm revoke dialog */}
       <AlertDialog
         open={Boolean(sessionToRevoke)}

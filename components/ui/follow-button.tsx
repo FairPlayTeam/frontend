@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { followUser, unfollowUser } from "@/lib/users";
 import { cn } from "@/lib/utils";
 import { motion, AnimatePresence } from "framer-motion";
@@ -17,12 +17,14 @@ export function FollowButton({
   initialFollowing = false,
   onChangeCount,
 }: FollowButtonProps) {
-  const [following, setFollowing] = useState(false);
+  const [following, setFollowing] = useState(initialFollowing);
+  const [previousInitial, setPreviousInitial] = useState(initialFollowing);
   const [acting, setActing] = useState(false);
 
-  useEffect(() => {
-    setFollowing(!!initialFollowing);
-  }, [initialFollowing]);
+  if (previousInitial !== initialFollowing) {
+    setPreviousInitial(initialFollowing);
+    setFollowing(initialFollowing);
+  }
 
   async function onClick() {
     if (acting) return;
@@ -58,9 +60,7 @@ export function FollowButton({
         acting ? "cursor-not-allowed" : "cursor-pointer",
         "text-sm px-4 py-2 sm:px-6 sm:py-2.5",
         "rounded-full transition-colors duration-200",
-        following
-          ? "bg-secondary text-foreground"
-          : "bg-foreground text-background",
+        following ? "bg-secondary text-foreground" : "bg-foreground text-background",
       )}
     >
       <AnimatePresence mode="popLayout">

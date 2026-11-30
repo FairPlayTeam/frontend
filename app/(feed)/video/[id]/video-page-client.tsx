@@ -1,8 +1,9 @@
 ﻿"use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getVideo, getVideos, VideoDetails } from "@/lib/video";
-import { getVideoComments, CommentItem } from "@/lib/comments";
+import { getVideo, getVideos, type VideoCursor, VideoDetails } from "@/lib/video";
+import { useAuth } from "@/context/auth-context";
+import { getVideoComments, CommentItem, type CommentCursor } from "@/lib/comments";
 import { VideoPlayer } from "@/components/app/video/video-player";
 import { VideoInfo } from "@/components/app/video/video-info";
 import { RelatedVideos } from "@/components/app/video/related-videos";
@@ -35,9 +36,13 @@ export default function VideoPageClient({ videoId }: { videoId: string }) {
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [video, setVideo] = useState<VideoDetails | null>(null);
 
+  const { user: viewer } = useAuth();
+  const viewerName = viewer?.username ?? null;
+  const [commentCursor, setCommentCursor] = useState<CommentCursor | null>(null);
   const [comments, setComments] = useState<CommentItem[]>([]);
   const [relatedVideos, setRelatedVideos] = useState<VideoDetails[]>([]);
   const [relatedPage, setRelatedPage] = useState(1);
+  const [relatedCursor, setRelatedCursor] = useState<VideoCursor | null>(null);
   const [relatedHasMore, setRelatedHasMore] = useState(true);
   const [relatedLoadingMore, setRelatedLoadingMore] = useState(false);
 
@@ -65,25 +70,31 @@ export default function VideoPageClient({ videoId }: { videoId: string }) {
       setIsLoading(true);
       setError(null);
       try {
-        const [videoRes, relatedRes, commentsRes] = await Promise.all([
-          getVideo(videoId),
+        const videoRes = await getVideo(videoId);
+        const [relatedResult, commentsResult] = await Promise.allSettled([
           getVideos(1, RELATED_PAGE_SIZE),
           getVideoComments(videoId),
         ]);
+        const relatedRes =
+          relatedResult.status === "fulfilled"
+            ? relatedResult.value
+            : { data: { videos: [], pagination: { nextCursor: null } } };
+        const commentsRes =
+          commentsResult.status === "fulfilled"
+            ? commentsResult.value
+            : { data: { comments: [], pagination: { nextCursor: null } } };
 
         if (relatedSeqRef.current !== seq) return;
 
         setVideo(videoRes.data);
         const initialRelated = (relatedRes.data.videos ?? []).filter((item) => item.id !== videoId);
-        const totalPages = relatedRes.data.pagination?.totalPages;
         setRelatedVideos(initialRelated);
         setRelatedPage(1);
-        setRelatedHasMore(
-          typeof totalPages === "number"
-            ? 1 < totalPages
-            : initialRelated.length === RELATED_PAGE_SIZE,
-        );
+        const nextCursor = relatedRes.data.pagination?.nextCursor as VideoCursor | null | undefined;
+        setRelatedCursor(nextCursor ?? null);
+        setRelatedHasMore(Boolean(nextCursor));
         setComments(commentsRes.data.comments);
+        setCommentCursor(commentsRes.data.pagination.nextCursor);
       } catch {
         if (relatedSeqRef.current !== seq) return;
         toast.error("Failed to load video. Please try again later.");
@@ -99,7 +110,7 @@ export default function VideoPageClient({ videoId }: { videoId: string }) {
     return () => {
       relatedSeqRef.current += 1;
     };
-  }, [videoId]);
+  }, [videoId, viewerName]);
 
   const loadMoreRelated = useCallback(async () => {
     if (relatedLoadingMore || !relatedHasMore) return;
@@ -109,19 +120,16 @@ export default function VideoPageClient({ videoId }: { videoId: string }) {
     const nextPage = relatedPage + 1;
 
     try {
-      const relatedRes = await getVideos(nextPage, RELATED_PAGE_SIZE);
+      const relatedRes = await getVideos(nextPage, RELATED_PAGE_SIZE, relatedCursor);
       if (relatedSeqRef.current !== seq) return;
 
       const nextRelated = (relatedRes.data.videos ?? []).filter((item) => item.id !== videoId);
-      const totalPages = relatedRes.data.pagination?.totalPages;
+      const nextCursor = relatedRes.data.pagination?.nextCursor as VideoCursor | null | undefined;
 
       setRelatedVideos((prev) => mergeUniqueById(prev, nextRelated));
       setRelatedPage(nextPage);
-      setRelatedHasMore(
-        typeof totalPages === "number"
-          ? nextPage < totalPages
-          : nextRelated.length === RELATED_PAGE_SIZE,
-      );
+      setRelatedCursor(nextCursor ?? null);
+      setRelatedHasMore(Boolean(nextCursor));
     } catch {
       if (relatedSeqRef.current !== seq) return;
       setRelatedHasMore(false);
@@ -129,7 +137,7 @@ export default function VideoPageClient({ videoId }: { videoId: string }) {
       if (relatedSeqRef.current !== seq) return;
       setRelatedLoadingMore(false);
     }
-  }, [relatedHasMore, relatedLoadingMore, relatedPage, videoId]);
+  }, [relatedCursor, relatedHasMore, relatedLoadingMore, relatedPage, videoId]);
 
   if (isLoading) {
     return (
@@ -191,6 +199,9 @@ export default function VideoPageClient({ videoId }: { videoId: string }) {
         >
           <VideoInfo video={video} />
           <Comments
+            key={`${video.id}:${viewerName}`}
+            initialNextCursor={commentCursor}
+            videoOwnerUsername={video.user?.username}
             videoId={video.id}
             initialComments={comments}
             allowComments={video.allowComments}

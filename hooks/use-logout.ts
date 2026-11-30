@@ -28,6 +28,8 @@ export function useLogout(options: UseLogoutOptions = {}) {
     try {
       await logoutRequest();
 
+      await queryClient.cancelQueries();
+      queryClient.clear();
       queryClient.setQueryData(authQueryKeys.currentUser, null);
       onLoggedOut?.();
       router.replace("/login");

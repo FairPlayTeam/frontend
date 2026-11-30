@@ -75,10 +75,14 @@ export default function AdminPage() {
   const [searchTerm, setSearchTerm] = useState("");
   const [banFilter, setBanFilter] = useState<BanFilter>("all");
   const [page, setPage] = useState(1);
+  const [pageCursors, setPageCursors] = useState<
+    Record<number, { createdAt: string; id: string } | null>
+  >({ 1: null });
   const [pagination, setPagination] = useState<AdminUsersResponse["pagination"] | null>(null);
   const [roleUpdatingIds, setRoleUpdatingIds] = useState<Set<string>>(() => new Set());
   const [banUpdatingIds, setBanUpdatingIds] = useState<Set<string>>(() => new Set());
   const [banTarget, setBanTarget] = useState<AdminViewUser | null>(null);
+  const currentCursor = pageCursors[page] ?? null;
 
   const requestSeq = useRef(0);
 
@@ -96,12 +100,18 @@ export default function AdminPage() {
           isBanned: banFilter === "all" ? undefined : banFilter === "banned" ? "true" : "false",
           page,
           limit: PAGE_SIZE,
+          cursor: currentCursor,
         });
 
         if (requestSeq.current !== seq) return;
 
         setUsers(res.data?.users ?? []);
         setPagination(res.data?.pagination ?? null);
+        const nextCursor = res.data?.pagination?.nextCursor as
+          { createdAt: string; id: string } | null | undefined;
+        if (nextCursor) {
+          setPageCursors((prev) => ({ ...prev, [page + 1]: nextCursor }));
+        }
         setState("ready");
       } catch (err) {
         if (requestSeq.current !== seq) return;
@@ -118,14 +128,16 @@ export default function AdminPage() {
     return () => {
       requestSeq.current += 1;
     };
-  }, [me, isAdmin, searchTerm, banFilter, page]);
+  }, [me, isAdmin, searchTerm, banFilter, page, currentCursor]);
 
-  const updateUser = (updatedUser: AdminViewUser) => {
-    setUsers((prev) => prev.map((user) => (user.id === updatedUser.id ? updatedUser : user)));
+  const updateUser = (updatedUser: Pick<AdminViewUser, "id"> & Partial<AdminViewUser>) => {
+    setUsers((prev) =>
+      prev.map((user) => (user.id === updatedUser.id ? { ...user, ...updatedUser } : user)),
+    );
   };
 
   const handleRoleChange = async (userId: string, nextRole: AdminViewUser["role"]) => {
-    if (userId === me?.id) return;
+    if (users.find((user) => user.id === userId)?.username === me?.username) return;
     if (roleUpdatingIds.has(userId)) return;
     const previousUser = users.find((user) => user.id === userId);
     if (!previousUser || previousUser.role === nextRole) return;
@@ -152,7 +164,7 @@ export default function AdminPage() {
   };
 
   const handleToggleBan = async (targetUser: AdminViewUser) => {
-    if (targetUser.id === me?.id) return;
+    if (targetUser.username === me?.username) return;
     if (banUpdatingIds.has(targetUser.id)) return;
     const nextIsBanned = !targetUser.isBanned;
 
@@ -163,7 +175,9 @@ export default function AdminPage() {
       const updatedUser = res.data.user;
 
       setUsers((prev) => {
-        const next = prev.map((user) => (user.id === updatedUser.id ? updatedUser : user));
+        const next = prev.map((user) =>
+          user.id === updatedUser.id ? { ...user, ...updatedUser } : user,
+        );
         if (banFilter === "unbanned" && updatedUser.isBanned)
           return next.filter((u) => u.id !== updatedUser.id);
         if (banFilter === "banned" && !updatedUser.isBanned)
@@ -198,6 +212,7 @@ export default function AdminPage() {
   const handleSearchSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setPage(1);
+    setPageCursors({ 1: null });
     setSearchTerm(searchInput.trim());
   };
 
@@ -205,6 +220,7 @@ export default function AdminPage() {
     setSearchInput("");
     setSearchTerm("");
     setPage(1);
+    setPageCursors({ 1: null });
   };
 
   const totalPages = pagination?.totalPages ?? 1;
@@ -286,6 +302,7 @@ export default function AdminPage() {
                 onValueChange={(val) => {
                   setBanFilter(val as BanFilter);
                   setPage(1);
+                  setPageCursors({ 1: null });
                 }}
               >
                 <SelectTrigger className="h-9 text-sm w-full">
@@ -332,7 +349,7 @@ export default function AdminPage() {
                 const displayName = user.displayName || user.username;
                 const isRoleUpdating = roleUpdatingIds.has(user.id);
                 const isBanUpdating = banUpdatingIds.has(user.id);
-                const isSelf = user.id === me?.id;
+                const isSelf = user.username === me?.username;
 
                 return (
                   <AccordionItem

@@ -11,7 +11,6 @@ const baseUser: User = {
   isVerified: true,
   followerCount: 0,
   followingCount: 0,
-  totalViews: "0",
   createdAt: "2026-01-01T00:00:00.000Z",
 };
 

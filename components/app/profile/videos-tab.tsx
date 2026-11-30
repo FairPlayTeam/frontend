@@ -27,11 +27,8 @@ interface VideosTabProps {
 type LoadState = "idle" | "loading" | "ready" | "error";
 
 const PAGE_SIZE = 10;
-
-function resolveHasMore(itemsCount: number, page: number, totalPages?: number) {
-  if (typeof totalPages === "number") return page < totalPages;
-  return itemsCount === PAGE_SIZE;
-}
+const PROCESSING_REFRESH_INTERVAL_MS = 5_000;
+const ACTIVE_PROCESSING_STATUSES = new Set(["draft", "uploading", "queued", "processing"]);
 
 function mergeUniqueVideos(prev: MyVideoItem[], next: MyVideoItem[]) {
   if (next.length === 0) return prev;
@@ -77,11 +74,15 @@ export default function VideosTab({ user }: VideosTabProps) {
   const [state, setState] = useState<LoadState>("idle");
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState(1);
+  const [nextCursor, setNextCursor] = useState<{ createdAt: string; publicId: string } | null>(
+    null,
+  );
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [videoToDelete, setVideoToDelete] = useState<MyVideoItem | null>(null);
 
   const requestSeq = useRef(0);
+  const statusRefreshInFlight = useRef(false);
 
   useEffect(() => {
     const seq = ++requestSeq.current;
@@ -95,11 +96,13 @@ export default function VideosTab({ user }: VideosTabProps) {
         if (requestSeq.current !== seq) return;
 
         const initialVideos = res.data?.videos ?? [];
-        const totalPages = res.data?.pagination?.totalPages;
+        const responseCursor = res.data?.pagination?.nextCursor as
+          { createdAt: string; publicId: string } | null | undefined;
 
         setVideos(initialVideos);
         setPage(1);
-        setHasMore(resolveHasMore(initialVideos.length, 1, totalPages));
+        setNextCursor(responseCursor ?? null);
+        setHasMore(Boolean(responseCursor));
         setState("ready");
       } catch (e) {
         if (requestSeq.current !== seq) return;
@@ -116,6 +119,47 @@ export default function VideosTab({ user }: VideosTabProps) {
     };
   }, [user]);
 
+  const hasActiveProcessing = videos.some((video) =>
+    ACTIVE_PROCESSING_STATUSES.has(video.processingStatus),
+  );
+
+  useEffect(() => {
+    if (state !== "ready" || !hasActiveProcessing) return;
+
+    let cancelled = false;
+    const refreshStatuses = async () => {
+      if (statusRefreshInFlight.current || document.visibilityState === "hidden") return;
+      statusRefreshInFlight.current = true;
+
+      try {
+        const res = await getMyVideos(1, PAGE_SIZE);
+        if (cancelled) return;
+
+        const freshVideos = res.data?.videos ?? [];
+        setVideos((previous) => {
+          const freshById = new Map(freshVideos.map((video) => [video.id, video]));
+          const updated = previous.map((video) => freshById.get(video.id) ?? video);
+          const knownIds = new Set(updated.map((video) => video.id));
+          return [...freshVideos.filter((video) => !knownIds.has(video.id)), ...updated];
+        });
+      } catch {
+        // Keep the current list and try again while a transcode is still active.
+      } finally {
+        statusRefreshInFlight.current = false;
+      }
+    };
+
+    const intervalId = window.setInterval(refreshStatuses, PROCESSING_REFRESH_INTERVAL_MS);
+    const handleFocus = () => void refreshStatuses();
+    window.addEventListener("focus", handleFocus);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      window.removeEventListener("focus", handleFocus);
+    };
+  }, [hasActiveProcessing, state]);
+
   const loadMore = useCallback(async () => {
     if (state !== "ready" || loadingMore || !hasMore) return;
 
@@ -124,15 +168,17 @@ export default function VideosTab({ user }: VideosTabProps) {
     const nextPage = page + 1;
 
     try {
-      const res = await getMyVideos(nextPage, PAGE_SIZE);
+      const res = await getMyVideos(nextPage, PAGE_SIZE, nextCursor);
       if (requestSeq.current !== seq) return;
 
       const nextVideos = res.data?.videos ?? [];
-      const totalPages = res.data?.pagination?.totalPages;
+      const responseCursor = res.data?.pagination?.nextCursor as
+        { createdAt: string; publicId: string } | null | undefined;
 
       setVideos((prev) => mergeUniqueVideos(prev, nextVideos));
       setPage(nextPage);
-      setHasMore(resolveHasMore(nextVideos.length, nextPage, totalPages));
+      setNextCursor(responseCursor ?? null);
+      setHasMore(Boolean(responseCursor));
     } catch {
       if (requestSeq.current !== seq) return;
       setHasMore(false);
@@ -140,7 +186,7 @@ export default function VideosTab({ user }: VideosTabProps) {
       if (requestSeq.current !== seq) return;
       setLoadingMore(false);
     }
-  }, [hasMore, loadingMore, page, state]);
+  }, [hasMore, loadingMore, nextCursor, page, state]);
 
   const sentinelRef = useInfiniteScroll({
     hasMore,

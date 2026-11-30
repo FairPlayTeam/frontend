@@ -1,3 +1,4 @@
+import { isSameOriginRequest } from "@/lib/auth/request-origin";
 import { NextResponse } from "next/server";
 import { getForwardedClientHeaders } from "@/lib/auth/forwarded-client-headers";
 
@@ -12,6 +13,8 @@ function getApiBaseUrl() {
 }
 
 export async function POST(request: Request) {
+  if (!isSameOriginRequest(request))
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   const payload = await request.json();
   const headers = getForwardedClientHeaders(request.headers);
   headers.set("Content-Type", "application/json");

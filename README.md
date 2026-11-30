@@ -68,6 +68,14 @@ npm run dev
 
 Then open `http://localhost:3000`.
 
+Open `http://localhost:3001`. Allow this exact origin in the backend CORS settings
+and in the Garage video bucket CORS configuration (`GET`, `HEAD`, `PUT`, exposing
+`ETag`). Add a separate `GET`/`HEAD` bucket rule with origin `*`: browsers can send
+`Origin: null` after the cross-origin media redirect. Keep `PUT` restricted to
+frontend origins; the bucket stays private and signed URLs remain required.
+The browser must reach the storage address contained in signed upload
+URLs. Keep PostgreSQL and Garage credentials in the backend environment.
+
 ## Available Scripts
 
 - `npm run dev` starts the Next.js development server
@@ -117,9 +125,11 @@ docs/         Repository-level technical documentation
 - Sensitive areas are checked server-side against the backend session and reinforced client-side with sanitized callback URLs.
 - Protected routes distinguish between an expired session and a temporarily unavailable auth backend, redirecting the latter to a dedicated recovery screen instead of treating it as a logout.
 - Client-side auth hydration preserves a distinct "service unavailable" state so public surfaces do not misleadingly fall back to login prompts when the auth backend is down.
-- Large video uploads automatically use the backend chunked-upload flow instead of a single monolithic request.
+- Video uploads create metadata, then use the v2 multipart flow with direct signed PUTs to object storage.
+- The integration uses manually maintained Axios modules; no SDK is installed.
 
 For a more detailed technical walkthrough, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+See [docs/API-V2.md](docs/API-V2.md) for contract details, verification and limits.
 
 ## Conventions
 

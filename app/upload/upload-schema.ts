@@ -28,38 +28,21 @@ export const LICENSE_LABELS: Record<VideoLicense, string> = {
 export const uploadSchema = z.object({
   title: z
     .string()
-    .max(100, "Title cannot be longer than 100 characters.")
+    .trim()
+    .max(120, "Title cannot be longer than 120 characters.")
     .refine((value) => value.trim().length > 0, "Title is required"),
   description: z
     .string()
-    .max(1000, "Description cannot be longer than 1000 characters.")
+    .trim()
+    .max(5000, "Description cannot be longer than 5000 characters.")
     .optional(),
   tags: z
     .string()
-    .max(100, "Tags cannot be longer than 100 characters.")
-    .refine((value) => {
-      if (!value || value.trim().length === 0) {
-        return true;
-      }
-
-      const tags = normalizeTags(value);
-
-      if (tags.length === 0) {
-        return true;
-      }
-
-      return tags.every((tag) => !/\s/.test(tag));
-    }, "Each tag must be a single word (no spaces), separated by commas.")
-    .refine((value) => {
-      if (!value || value.trim().length === 0) {
-        return true;
-      }
-
-      const tags = normalizeTags(value);
-      const normalized = tags.map((tag) => tag.toLowerCase());
-
-      return new Set(normalized).size === normalized.length;
-    }, "Duplicate tags are not allowed.")
+    .refine((value) => normalizeTags(value).length <= 20, "Use at most 20 tags.")
+    .refine(
+      (value) => normalizeTags(value).every((tag) => tag.length <= 40),
+      "Each tag must be at most 40 characters.",
+    )
     .optional(),
   allowComments: z.boolean().default(true),
   license: z.enum(VIDEO_LICENSES).default("all_rights_reserved"),

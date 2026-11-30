@@ -3,13 +3,30 @@
 import { useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { Mail, RotateCcw } from "lucide-react";
-import { resendVerificationEmail } from "@/lib/auth/api";
+import { resendVerificationEmail, verifyEmail } from "@/lib/auth/api";
+import { useAuth } from "@/context/auth-context";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 
 export default function VerifyPendingPage() {
   const params = useSearchParams();
   const email = params.get("email") ?? "";
+  const { refetchUser } = useAuth();
   const [status, setStatus] = useState<"idle" | "sending" | "sent" | "error">("idle");
+  const [code, setCode] = useState("");
+  const [verifyStatus, setVerifyStatus] = useState<"idle" | "loading" | "error">("idle");
+
+  const verify = async () => {
+    if (!email || !/^\d{6}$/.test(code) || verifyStatus === "loading") return;
+    setVerifyStatus("loading");
+    try {
+      await verifyEmail(email, code);
+      await refetchUser();
+      window.location.replace("/explore");
+    } catch {
+      setVerifyStatus("error");
+    }
+  };
 
   const resend = async () => {
     if (!email || status === "sending" || status === "sent") return;
@@ -30,11 +47,38 @@ export default function VerifyPendingPage() {
           <div>
             <p className="text-lg font-semibold">Check your inbox</p>
             <p className="mt-1 text-sm text-muted-foreground">
-              We sent a verification link to{" "}
+              We sent a six-digit verification code to{" "}
               <span className="font-medium text-foreground">{email || "your email address"}</span>.
-              Click the link to activate your account.
+              Enter it below to activate your account.
             </p>
           </div>
+        </div>
+
+        <div className="space-y-3">
+          <Input
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            maxLength={6}
+            placeholder="123456"
+            value={code}
+            onChange={(event) => {
+              setCode(event.target.value.replace(/\D/g, "").slice(0, 6));
+              setVerifyStatus("idle");
+            }}
+            className="text-center text-lg tracking-[0.35em]"
+          />
+          <Button
+            className="w-full"
+            onClick={verify}
+            disabled={!email || code.length !== 6 || verifyStatus === "loading"}
+          >
+            {verifyStatus === "loading" ? "Verifying..." : "Verify email"}
+          </Button>
+          {verifyStatus === "error" && (
+            <p className="text-center text-xs text-destructive">
+              Invalid or expired code. Please try again.
+            </p>
+          )}
         </div>
 
         {status !== "sent" && (
@@ -48,7 +92,7 @@ export default function VerifyPendingPage() {
               className="gap-2"
             >
               <RotateCcw className={`size-3.5 ${status === "sending" ? "animate-spin" : ""}`} />
-              {status === "sending" ? "Sending..." : "Resend verification email"}
+              {status === "sending" ? "Sending..." : "Resend verification code"}
             </Button>
             {status === "error" && (
               <p className="text-xs text-destructive">Failed to send. Please try again.</p>
@@ -58,7 +102,7 @@ export default function VerifyPendingPage() {
 
         {status === "sent" && (
           <p className="text-center text-sm text-muted-foreground">
-            Email resent, check your inbox and click the link to verify your account.
+            Code resent. Check your inbox.
           </p>
         )}
       </div>

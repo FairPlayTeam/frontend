@@ -12,10 +12,7 @@ import BackgroundDecoration from "@/components/ui/background-decoration";
 import { Button } from "@/components/ui/button";
 import { useAuthSubmit } from "@/hooks/use-auth-submit";
 import { requestPasswordReset } from "@/lib/auth/api";
-import {
-  forgotPasswordFormSchema,
-  type ForgotPasswordFormValues,
-} from "@/lib/auth/forms";
+import { forgotPasswordFormSchema, type ForgotPasswordFormValues } from "@/lib/auth/forms";
 
 function ForgotPasswordSuccess({ email }: { email: string }) {
   return (
@@ -31,14 +28,16 @@ function ForgotPasswordSuccess({ email }: { email: string }) {
               <p className="text-sm text-muted-foreground">
                 If an eligible account exists for{" "}
                 <span className="font-medium text-foreground">{email}</span>, we sent a one-time
-                password reset link.
+                password reset code.
               </p>
             </div>
           </div>
 
           <div className="mt-6 flex flex-col gap-3">
             <Button asChild className="w-full">
-              <Link href="/login">Back to login</Link>
+              <Link href={`/reset-password?email=${encodeURIComponent(email)}`}>
+                Enter reset code
+              </Link>
             </Button>
             <Button asChild variant="outline" className="w-full">
               <Link href="/forgot-password">Send another link</Link>
@@ -83,15 +82,14 @@ export default function ForgotPasswordPage() {
       switchLabel="Login"
       formId="forgot-password-form"
       onSubmit={form.handleSubmit(onSubmit)}
-      submitLabel="Send reset link"
+      submitLabel="Send reset code"
       submitPendingLabel="Sending..."
       isSubmitting={isSubmitting}
       error={error}
       errorId="forgot-password-form-error"
     >
       <p className="text-sm text-muted-foreground">
-        Enter the email linked to your account and we&apos;ll send you a secure one-time reset
-        link.
+        Enter the email linked to your account and we&apos;ll send you a secure one-time reset code.
       </p>
       <AuthTextField
         id="email"

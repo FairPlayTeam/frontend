@@ -1,4 +1,5 @@
-import type { User } from "@/lib/users";
+import type { User } from "../users";
+import { mapCurrentUserResponse } from "./user";
 
 type SessionFetchResponse = Pick<Response, "json" | "ok" | "status">;
 type SessionFetch = (input: string, init?: RequestInit) => Promise<SessionFetchResponse>;
@@ -79,9 +80,10 @@ export async function resolveCurrentUserSession({
   }
 
   try {
+    const data: unknown = await response.json();
     return {
       status: "authenticated",
-      user: (await response.json()) as User,
+      user: mapCurrentUserResponse(data),
     };
   } catch (cause) {
     return {

@@ -26,9 +26,13 @@ import {
 } from "@/components/ui/alert-dialog";
 import { ModVideoCard } from "@/components/app/video/mod-video-card";
 
-import { listModeratorVideos, type ModVideoItem, updateModeration } from "@/lib/moderation";
+import {
+  listModeratorVideos,
+  requestModerationDeletion,
+  type ModVideoItem,
+  updateModeration,
+} from "@/lib/moderation";
 import { buildServiceUnavailableHref } from "@/lib/safe-redirect";
-import { deleteVideo } from "@/lib/video";
 import { useAuth } from "@/context/auth-context";
 
 type LoadState = "idle" | "loading" | "ready" | "error";
@@ -39,9 +43,7 @@ type Filters = {
   search: string;
   moderationStatus: ModeratorListParams["moderationStatus"] | "";
   processingStatus: ModeratorListParams["processingStatus"] | "";
-  visibility: ModeratorListParams["visibility"] | "";
-  userId: string;
-  sort: string;
+  sort: "newest" | "oldest";
 };
 
 const PAGE_SIZE = 20;
@@ -50,25 +52,22 @@ const DEFAULT_FILTERS: Filters = {
   search: "",
   moderationStatus: "pending",
   processingStatus: "",
-  visibility: "",
-  userId: "",
-  sort: "createdAt:desc",
+  sort: "newest",
 };
 
 const isModerationStatus = (value: string): value is NonNullable<Filters["moderationStatus"]> =>
   value === "pending" || value === "approved" || value === "rejected";
 
 const isProcessingStatus = (value: string): value is NonNullable<Filters["processingStatus"]> =>
-  value === "uploading" || value === "processing" || value === "done";
-
-const isVisibility = (value: string): value is NonNullable<Filters["visibility"]> =>
-  value === "public" || value === "unlisted" || value === "private";
+  ["draft", "uploading", "queued", "processing", "ready", "failed"].includes(value);
 
 export default function ModerationPage() {
   const router = useRouter();
   const { user: me, isLoading, isUnavailable, errorMessage } = useAuth();
   const isModerator = me?.role === "admin" || me?.role === "moderator";
 
+  const [nextCursor, setNextCursor] = useState<{ createdAt: string; id: string } | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [videos, setVideos] = useState<ModVideoItem[]>([]);
   const [state, setState] = useState<LoadState>("idle");
   const [error, setError] = useState<string | null>(null);
@@ -76,7 +75,6 @@ export default function ModerationPage() {
   const [videoToDelete, setVideoToDelete] = useState<ModVideoItem | null>(null);
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
   const [pendingSearch, setPendingSearch] = useState("");
-  const [pendingUserId, setPendingUserId] = useState("");
 
   const requestSeq = useRef(0);
 
@@ -86,11 +84,13 @@ export default function ModerationPage() {
     setVideoToDelete(null);
 
     try {
-      await deleteVideo(videoId);
-      setVideos((prev) => prev.filter((v) => v.id !== videoId));
-      toast.success("Video deleted successfully!");
+      const response = await requestModerationDeletion(videoId);
+      setVideos((prev) =>
+        prev.map((video) => (video.id === videoId ? response.data.video : video)),
+      );
+      toast.success("Deletion scheduled. The video will be permanently deleted after 7 days.");
     } catch {
-      toast.error("Failed to delete video");
+      toast.error("Failed to schedule video deletion");
     }
   };
 
@@ -142,7 +142,6 @@ export default function ModerationPage() {
     setFilters((prev) => ({
       ...prev,
       search: pendingSearch.trim(),
-      userId: pendingUserId.trim(),
     }));
   };
 
@@ -154,7 +153,6 @@ export default function ModerationPage() {
   const handleResetFilters = () => {
     setFilters(DEFAULT_FILTERS);
     setPendingSearch("");
-    setPendingUserId("");
   };
 
   useEffect(() => {
@@ -174,14 +172,13 @@ export default function ModerationPage() {
         if (filters.search) params.search = filters.search;
         if (filters.moderationStatus) params.moderationStatus = filters.moderationStatus;
         if (filters.processingStatus) params.processingStatus = filters.processingStatus;
-        if (filters.visibility) params.visibility = filters.visibility;
-        if (filters.userId) params.userId = filters.userId;
         if (filters.sort) params.sort = filters.sort;
 
         const videosRes = await listModeratorVideos(params);
         if (requestSeq.current !== seq) return;
 
         setVideos(videosRes.data?.videos ?? []);
+        setNextCursor(videosRes.data.pagination.nextCursor);
         setState("ready");
       } catch (error) {
         if (requestSeq.current !== seq) return;
@@ -196,6 +193,32 @@ export default function ModerationPage() {
       requestSeq.current += 1;
     };
   }, [me, isModerator, filters]);
+
+  const loadMore = async () => {
+    if (!nextCursor || loadingMore) return;
+    const seq = requestSeq.current;
+    setLoadingMore(true);
+    try {
+      const response = await listModeratorVideos({
+        limit: PAGE_SIZE,
+        sort: filters.sort,
+        search: filters.search || undefined,
+        moderationStatus: filters.moderationStatus || undefined,
+        processingStatus: filters.processingStatus || undefined,
+        cursor: nextCursor,
+      });
+      if (seq !== requestSeq.current) return;
+      setVideos((previous) => [
+        ...previous,
+        ...response.data.videos.filter((video) => !previous.some((item) => item.id === video.id)),
+      ]);
+      setNextCursor(response.data.pagination.nextCursor);
+    } catch {
+      toast.error("Failed to load more videos.");
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   if (isUnavailable && !me) {
     return (
@@ -244,8 +267,6 @@ export default function ModerationPage() {
     filters.search !== DEFAULT_FILTERS.search ||
     filters.moderationStatus !== DEFAULT_FILTERS.moderationStatus ||
     filters.processingStatus !== DEFAULT_FILTERS.processingStatus ||
-    filters.visibility !== DEFAULT_FILTERS.visibility ||
-    filters.userId !== DEFAULT_FILTERS.userId ||
     filters.sort !== DEFAULT_FILTERS.sort;
 
   return (
@@ -301,50 +322,25 @@ export default function ModerationPage() {
                   <SelectItem value="_all">All</SelectItem>
                   <SelectItem value="uploading">Uploading</SelectItem>
                   <SelectItem value="processing">Processing</SelectItem>
-                  <SelectItem value="done">Done</SelectItem>
+                  <SelectItem value="ready">Ready</SelectItem>
                 </SelectContent>
               </Select>
             </div>
 
             <div className="flex-1 min-w-32">
-              <label className="text-xs text-muted-foreground mb-1 block">Visibility</label>
+              <label className="text-xs text-muted-foreground mb-1 block">Sort</label>
               <Select
-                value={filters.visibility || "_all"}
-                onValueChange={(value) => setFilter("visibility", isVisibility(value) ? value : "")}
+                value={filters.sort}
+                onValueChange={(value) =>
+                  setFilter("sort", value === "oldest" ? "oldest" : "newest")
+                }
               >
                 <SelectTrigger className="h-9 text-sm w-full">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="_all">All</SelectItem>
-                  <SelectItem value="public">Public</SelectItem>
-                  <SelectItem value="unlisted">Unlisted</SelectItem>
-                  <SelectItem value="private">Private</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="flex-1 min-w-32">
-              <label className="text-xs text-muted-foreground mb-1 block">User</label>
-              <Input
-                placeholder="Username / ID..."
-                value={pendingUserId}
-                onChange={(e) => setPendingUserId(e.target.value)}
-                className="h-9 text-sm w-full"
-              />
-            </div>
-
-            <div className="flex-1 min-w-32">
-              <label className="text-xs text-muted-foreground mb-1 block">Sort</label>
-              <Select value={filters.sort} onValueChange={(v) => setFilter("sort", v)}>
-                <SelectTrigger className="h-9 text-sm w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="createdAt:desc">Newest first</SelectItem>
-                  <SelectItem value="createdAt:asc">Oldest first</SelectItem>
-                  <SelectItem value="title:asc">Title A-Z</SelectItem>
-                  <SelectItem value="title:desc">Title Z-A</SelectItem>
+                  <SelectItem value="newest">Newest first</SelectItem>
+                  <SelectItem value="oldest">Oldest first</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -402,18 +398,24 @@ export default function ModerationPage() {
         )}
       </div>
 
+      {nextCursor && state === "ready" ? (
+        <Button variant="outline" onClick={loadMore} disabled={loadingMore}>
+          {loadingMore ? "Loading..." : "Load more videos"}
+        </Button>
+      ) : null}
+
       <AlertDialog
         open={Boolean(videoToDelete)}
         onOpenChange={(open) => !open && setVideoToDelete(null)}
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete video?</AlertDialogTitle>
+            <AlertDialogTitle>Schedule video deletion?</AlertDialogTitle>
             <AlertDialogDescription>
               {videoToDelete
-                ? `Are you sure you want to delete "${
+                ? `Are you sure you want to schedule "${
                     videoToDelete.title || "this video"
-                  }"? This action cannot be undone.`
+                  }" for deletion? It will be removed from discovery immediately and permanently deleted after 7 days.`
                 : undefined}
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -422,7 +424,7 @@ export default function ModerationPage() {
               Cancel
             </Button>
             <Button variant="destructive" onClick={handleConfirmDelete}>
-              Delete
+              Schedule deletion
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

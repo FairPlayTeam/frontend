@@ -91,6 +91,7 @@ export function VideoCard({
 
       {imgSrc ? (
         <Image
+          unoptimized
           src={imgSrc}
           alt={title}
           fill

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { cache } from "react";
 import { getVideoServer } from "@/lib/video";
+import { getServerSessionToken } from "@/lib/auth/server-session";
 import {
   DEFAULT_OG_IMAGE,
   DEFAULT_OPEN_GRAPH_IMAGE,
@@ -19,8 +20,10 @@ const FALLBACK_TITLE = "FairPlay";
 const FALLBACK_DESCRIPTION = "Watch on FairPlay";
 
 const fetchVideo = cache(async (id: string) => {
+  const sessionToken = await getServerSessionToken();
   return getVideoServer(id, {
-    next: { revalidate: 60 },
+    cache: "no-store",
+    headers: sessionToken ? { Authorization: `Bearer ${sessionToken}` } : undefined,
   });
 });
 

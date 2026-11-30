@@ -1,6 +1,7 @@
 "use client";
 
-import Hls, { Level, Events } from "hls.js";
+import { toApiAbsoluteUrl } from "@/lib/api-path";
+import Hls, { ErrorTypes, Level, Events } from "hls.js";
 import { useHotkeys } from "react-hotkeys-hook";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
@@ -27,33 +28,6 @@ type OverlayAnimation = "play" | "pause" | "mute" | "unmute" | null;
 
 const FPS = 30;
 const CONTROLS_HIDE_DELAY_MS = 2500;
-
-function getProxiedMediaUrl(url: string) {
-  const apiBaseUrl = process.env.NEXT_PUBLIC_API_BASE_URL;
-  if (!apiBaseUrl) return url;
-
-  try {
-    const normalizedApiBaseUrl = apiBaseUrl.replace(/\/$/, "");
-    const targetUrl = new URL(url);
-    const apiUrl = new URL(normalizedApiBaseUrl);
-
-    if (targetUrl.origin !== apiUrl.origin) {
-      return url;
-    }
-
-    const apiPathPrefix = `${apiUrl.pathname.replace(/\/$/, "")}/`;
-    if (!targetUrl.pathname.startsWith(apiPathPrefix)) {
-      return url;
-    }
-
-    const relativePath = targetUrl.pathname.slice(apiPathPrefix.length);
-    const proxiedPath = relativePath.split("/").filter(Boolean).map(encodeURIComponent).join("/");
-
-    return `/api/media/${proxiedPath}${targetUrl.search}`;
-  } catch {
-    return url;
-  }
-}
 
 export function VideoPlayer({
   url,
@@ -87,6 +61,7 @@ export function VideoPlayer({
   // Player State
   const [isPlaying, setIsPlaying] = useState(true);
   const [isBuffering, setIsBuffering] = useState(true);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [duration, setDuration] = useState(0);
@@ -116,7 +91,7 @@ export function VideoPlayer({
 
   // Support share-at-time via ?t=<seconds> query param
   const initialTimeRef = useRef<number>(0);
-  const mediaUrl = getProxiedMediaUrl(url);
+  const mediaUrl = toApiAbsoluteUrl(url) ?? url;
 
   // Determine if we're on desktop for default ambilight preference
   const isDesktop = useMediaQuery("(min-width: 768px)");
@@ -507,6 +482,7 @@ export function VideoPlayer({
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
+    setPlaybackError(null);
 
     const obs = new MutationObserver((mutations) => {
       for (const m of mutations) {
@@ -525,17 +501,16 @@ export function VideoPlayer({
     };
 
     if (Hls.isSupported()) {
-      const hls = new Hls({
-        xhrSetup: (xhr) => {
-          xhr.withCredentials = true;
-        },
-      });
+      const hls = new Hls();
+      let networkRecoveryAttempted = false;
+      let mediaRecoveryAttempted = false;
 
       hlsRef.current = hls;
       hls.loadSource(mediaUrl);
       hls.attachMedia(video);
 
       hls.on(Events.MANIFEST_PARSED, () => {
+        setPlaybackError(null);
         applyPreferences();
 
         if (initialTimeRef.current > 0) {
@@ -607,6 +582,25 @@ export function VideoPlayer({
         } else {
           setSelectedLevel(-1);
         }
+      });
+
+      hls.on(Events.ERROR, (_event, data) => {
+        if (!data.fatal) return;
+
+        if (data.type === ErrorTypes.NETWORK_ERROR && !networkRecoveryAttempted) {
+          networkRecoveryAttempted = true;
+          hls.startLoad();
+          return;
+        }
+
+        if (data.type === ErrorTypes.MEDIA_ERROR && !mediaRecoveryAttempted) {
+          mediaRecoveryAttempted = true;
+          hls.recoverMediaError();
+          return;
+        }
+
+        setIsBuffering(false);
+        setPlaybackError("The video stream could not be loaded. Please try again later.");
       });
 
       return () => {
@@ -725,13 +719,22 @@ export function VideoPlayer({
           onWaiting={() => setIsBuffering(true)}
           onPlaying={() => setIsBuffering(false)}
           poster={thumbnailUrl ?? undefined}
-          crossOrigin="use-credentials"
+          crossOrigin="anonymous"
           className="h-full w-full cursor-pointer object-contain"
         />
 
-        {isBuffering && (
+        {isBuffering && !playbackError && (
           <div className="pointer-events-none absolute inset-0 grid place-items-center">
             <Spinner className="size-18" />
+          </div>
+        )}
+
+        {playbackError && (
+          <div
+            role="alert"
+            className="absolute inset-0 grid place-items-center bg-black/70 px-6 text-center text-sm text-white"
+          >
+            {playbackError}
           </div>
         )}
 

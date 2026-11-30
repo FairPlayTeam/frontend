@@ -14,26 +14,27 @@ const SESSION_SYNC_RETRY_DELAYS_MS = [150, 300, 600];
 export default function VerifyEmailPage() {
   const params = useSearchParams();
   const { refetchUser } = useAuth();
-  const token = params.get("token");
+  const email = params.get("email");
+  const code = params.get("code");
 
   const [status, setStatus] = useState<"loading" | "success" | "error">(
-    token ? "loading" : "error",
+    email && code ? "loading" : "error",
   );
   const [errorMessage, setErrorMessage] = useState(
-    token ? "" : "The verification link is invalid or incomplete.",
+    email && code ? "" : "The verification code is missing or incomplete.",
   );
   const [resendEmail, setResendEmail] = useState("");
   const [resendStatus, setResendStatus] = useState<"idle" | "sending" | "sent" | "error">("idle");
 
   useEffect(() => {
-    if (!token) return undefined;
+    if (!email || !code) return undefined;
 
     let isMounted = true;
     let redirectTimeout: ReturnType<typeof setTimeout> | null = null;
 
     void (async () => {
       try {
-        await verifyEmail(token);
+        await verifyEmail(email, code);
         if (!isMounted) return;
         setStatus("success");
 
@@ -58,7 +59,7 @@ export default function VerifyEmailPage() {
       isMounted = false;
       if (redirectTimeout) clearTimeout(redirectTimeout);
     };
-  }, [refetchUser, token]);
+  }, [code, email, refetchUser]);
 
   const handleResend = async () => {
     if (!resendEmail || resendStatus === "sending" || resendStatus === "sent") return;
@@ -108,7 +109,7 @@ export default function VerifyEmailPage() {
 
             <div className="space-y-3">
               <p className="text-center text-sm text-muted-foreground">
-                Need a new link? Enter your email below.
+                Need a new code? Enter your email below.
               </p>
               <input
                 type="email"
@@ -126,12 +127,12 @@ export default function VerifyEmailPage() {
                   ? "Sending..."
                   : resendStatus === "sent"
                     ? "Email sent!"
-                    : "Resend verification email"}
+                    : "Resend verification code"}
               </Button>
 
               {resendStatus === "sent" && (
                 <p className="text-center text-xs text-muted-foreground">
-                  Check your inbox and click the link to verify your account.
+                  Check your inbox for the new code.
                 </p>
               )}
               {resendStatus === "error" && (

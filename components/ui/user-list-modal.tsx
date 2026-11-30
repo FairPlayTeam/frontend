@@ -1,12 +1,13 @@
 ﻿"use client";
 
-import { useEffect, useState, useCallback, useRef } from "react";
+import { startTransition, useEffect, useState, useCallback, useRef } from "react";
 import Modal from "@/components/ui/modal";
 import { Spinner } from "@/components/ui/spinner";
 import UserAvatar from "./user-avatar";
 import Link from "next/link";
-import { getFollowers, getFollowing, type BaseUser } from "@/lib/users";
+import { getMyFollowing, type BaseUser } from "@/lib/users";
 import useInfiniteScroll from "@/hooks/use-infinite-scroll";
+import { useAuth } from "@/context/auth-context";
 import { cn } from "@/lib/utils";
 
 interface UserListModalProps {
@@ -37,39 +38,28 @@ function mergeUniqueUsers(prev: BaseUser[], next: BaseUser[]) {
 export default function UserListModal({ isOpen, onClose, username, type }: UserListModalProps) {
   const [users, setUsers] = useState<BaseUser[]>([]);
   const [loading, setLoading] = useState(false);
-  const [page, setPage] = useState(1);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const { user: me } = useAuth();
   const [hasMore, setHasMore] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const requestSeq = useRef(0);
 
   const fetchUsers = useCallback(
-    async (pageNum: number, isInitial = false) => {
-      if (!username) return;
+    async (cursor: string | null, isInitial = false) => {
+      if (!username || me?.username !== username || type !== "following") return;
 
       const seq = ++requestSeq.current;
       setLoading(true);
       setError(null);
 
       try {
-        let newUsers: BaseUser[] = [];
-        let pagination: { page: number; totalPages: number } | undefined;
-
-        if (type === "followers") {
-          const res = await getFollowers(username, pageNum, PAGE_SIZE);
-          if (requestSeq.current !== seq) return;
-          newUsers = res.data.followers ?? [];
-          pagination = res.data.pagination;
-        } else {
-          const res = await getFollowing(username, pageNum, PAGE_SIZE);
-          if (requestSeq.current !== seq) return;
-          newUsers = res.data.following ?? [];
-          pagination = res.data.pagination;
-        }
-
+        const res = await getMyFollowing(PAGE_SIZE, cursor);
+        if (requestSeq.current !== seq) return;
+        const newUsers = res.data.following;
         setUsers((prev) => (isInitial ? newUsers : mergeUniqueUsers(prev, newUsers)));
-        setHasMore((pagination?.page ?? 0) < (pagination?.totalPages ?? 0));
-        setPage(pagination?.page ?? pageNum);
+        setNextCursor(res.data.nextCursor);
+        setHasMore(Boolean(res.data.nextCursor));
       } catch {
         if (requestSeq.current !== seq) return;
         setError("Failed to load users.");
@@ -78,7 +68,7 @@ export default function UserListModal({ isOpen, onClose, username, type }: UserL
         setLoading(false);
       }
     },
-    [username, type],
+    [username, type, me?.username],
   );
 
   useEffect(() => {
@@ -87,16 +77,18 @@ export default function UserListModal({ isOpen, onClose, username, type }: UserL
       return;
     }
 
-    setUsers([]);
-    setPage(1);
-    setHasMore(true);
-    fetchUsers(1, true);
+    startTransition(() => {
+      setUsers([]);
+      setNextCursor(null);
+      setHasMore(true);
+      void fetchUsers(null, true);
+    });
   }, [isOpen, fetchUsers]);
 
   const loadMore = useCallback(() => {
     if (!isOpen || loading || !hasMore) return;
-    fetchUsers(page + 1);
-  }, [isOpen, loading, hasMore, page, fetchUsers]);
+    fetchUsers(nextCursor);
+  }, [isOpen, loading, hasMore, nextCursor, fetchUsers]);
 
   const sentinelRef = useInfiniteScroll({
     hasMore,

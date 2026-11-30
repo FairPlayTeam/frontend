@@ -23,14 +23,8 @@ interface ChannelTabProps {
 
 const channelFormSchema = z.object({
   username: z.string().min(1, "Username is required").min(3, "Username is too short"),
-  displayName: z
-    .union([z.string().min(3, "Display name is too short"), z.literal("")])
-    .optional()
-    .transform((value) => (value ? value : undefined)),
-  bio: z
-    .union([z.string().min(3, "Bio is too short"), z.literal("")])
-    .optional()
-    .transform((value) => (value ? value : undefined)),
+  displayName: z.string().trim().max(30, "Display name is too long"),
+  bio: z.string().trim().max(200, "Bio is too long"),
 });
 
 type ChannelFormValues = z.input<typeof channelFormSchema>;
@@ -53,7 +47,10 @@ export default function ChannelTab({ user }: ChannelTabProps) {
 
   const onSubmit: SubmitHandler<ChannelFormValues> = async (values) => {
     try {
-      await updateProfile(values);
+      await updateProfile({
+        displayName: values.displayName || null,
+        bio: values.bio || null,
+      });
       toast.success("Profile updated successfully!");
       await refetchUser();
     } catch (err) {
@@ -88,7 +85,13 @@ export default function ChannelTab({ user }: ChannelTabProps) {
     <div className="space-y-8">
       <div className="relative w-full h-48 md:h-64 bg-muted rounded-lg overflow-hidden group">
         {user.bannerUrl ? (
-          <Image src={user.bannerUrl} alt="Channel banner" fill className="object-cover" />
+          <Image
+            unoptimized
+            src={user.bannerUrl}
+            alt="Channel banner"
+            fill
+            className="object-cover"
+          />
         ) : (
           <div className="grid size-full place-items-center bg-muted text-muted-foreground">
             <span>No Banner</span>

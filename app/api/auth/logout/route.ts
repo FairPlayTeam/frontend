@@ -1,11 +1,8 @@
+import { isSameOriginRequest } from "@/lib/auth/request-origin";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { AUTH_SESSION_COOKIE, getSessionCookieOptions } from "@/lib/auth/session-cookie";
-
-type Session = {
-  id: string;
-  isCurrent?: boolean;
-};
+import { currentUserResponseSchema } from "@/lib/auth/user";
 
 type RevokeResult =
   | { ok: true }
@@ -34,7 +31,7 @@ async function revokeCurrentBackendSession(token: string) {
   let sessionsResponse: Response;
 
   try {
-    sessionsResponse = await fetch(`${apiBaseUrl}/auth/sessions`, {
+    sessionsResponse = await fetch(`${apiBaseUrl}/auth/me`, {
       cache: "no-store",
       headers: authHeaders,
     });
@@ -58,22 +55,16 @@ async function revokeCurrentBackendSession(token: string) {
     } satisfies RevokeResult;
   }
 
-  let data: { sessions?: Session[] };
+  let currentSession: { id: string };
 
   try {
-    data = (await sessionsResponse.json()) as { sessions?: Session[] };
+    currentSession = currentUserResponseSchema.parse(await sessionsResponse.json()).session;
   } catch {
     return {
       ok: false,
       status: 502,
       message: "Received an invalid session response from the authentication service.",
     } satisfies RevokeResult;
-  }
-
-  const currentSession = data.sessions?.find((session) => session.isCurrent);
-
-  if (!currentSession) {
-    return { ok: true } satisfies RevokeResult;
   }
 
   let revokeResponse: Response;
@@ -117,7 +108,9 @@ async function clearSessionCookie() {
   });
 }
 
-export async function POST() {
+export async function POST(request: Request) {
+  if (!isSameOriginRequest(request))
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   const cookieStore = await cookies();
   const token = cookieStore.get(AUTH_SESSION_COOKIE)?.value?.trim();
 

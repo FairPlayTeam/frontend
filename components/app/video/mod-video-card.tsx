@@ -22,10 +22,17 @@ export function ModVideoCard({
   onModerate,
   isModerating = false,
 }: ModVideoCardProps) {
-  const isProcessing = video.processingStatus !== "done";
+  const isProcessing = ["draft", "uploading", "queued", "processing"].includes(
+    video.processingStatus,
+  );
+  const hasFailed = video.processingStatus === "failed";
+  const isReady = video.processingStatus === "ready";
+  const isWatchable = isReady;
+  const isDeletionScheduled = video.deletionRequestedAt !== null;
 
   const createdAtLabel = new Date(video.createdAt).toLocaleDateString();
-  const showModerationActions = video.moderationStatus === "pending" && !isProcessing;
+  const showModerationActions =
+    video.moderationStatus === "pending" && isReady && !isDeletionScheduled;
   const baseActionButtonClasses =
     "cursor-pointer inline-flex h-10 w-full items-center justify-center gap-2 rounded-full text-sm font-semibold text-white shadow-[0_6px_16px_rgba(0,0,0,0.35)] transition hover:-translate-y-0.5 hover:shadow-[0_10px_24px_rgba(0,0,0,0.45)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/70";
 
@@ -52,7 +59,7 @@ export function ModVideoCard({
   );
 
   return (
-    <div className={cn("relative", isProcessing && "cursor-not-allowed")}>
+    <div className={cn("relative", !isWatchable && "cursor-not-allowed")}>
       <div className={cn(isProcessing && "pointer-events-none")}>
         <VideoCard
           thumbnailUrl={video.thumbnailUrl}
@@ -60,16 +67,18 @@ export function ModVideoCard({
           displayName={user.displayName || user.username}
           meta={createdAtLabel}
           variant="grid"
-          href={isProcessing ? "" : `/video/${video.id}`}
+          href={isWatchable ? `/video/${video.publicId}` : ""}
           overlayTopLeft={
             <StatusBadges
               visibility={video.visibility}
               moderationStatus={video.moderationStatus}
               processingStatus={video.processingStatus}
+              deletionRequestedAt={video.deletionRequestedAt}
             />
           }
           overlayTopRight={
-            !isProcessing && (
+            !isProcessing &&
+            !isDeletionScheduled && (
               <button
                 type="button"
                 className="cursor-pointer rounded-full bg-background/80 p-2 text-foreground shadow hover:bg-red-600"
@@ -85,9 +94,11 @@ export function ModVideoCard({
             )
           }
           overlayCenter={
-            isProcessing && (
+            (isProcessing || hasFailed) && (
               <div className="absolute inset-0 flex items-center justify-center rounded-xl backdrop-blur-[2px]">
-                <span className="text-base font-semibold text-white">Processing...</span>
+                <span className="text-base font-semibold text-white">
+                  {hasFailed ? "Processing failed" : "Processing..."}
+                </span>
               </div>
             )
           }

@@ -1,6 +1,6 @@
 ﻿"use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { startTransition, useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AuthUnavailableNotice } from "@/components/app/auth/auth-unavailable-notice";
 import { Spinner } from "@/components/ui/spinner";
@@ -10,7 +10,7 @@ import { toast } from "sonner";
 import useInfiniteScroll from "@/hooks/use-infinite-scroll";
 import { useAuth } from "@/context/auth-context";
 import { buildServiceUnavailableHref } from "@/lib/safe-redirect";
-import { getFollowing, unfollowUser, type BaseUser } from "@/lib/users";
+import { getMyFollowing, unfollowUser, type BaseUser } from "@/lib/users";
 
 type FetchMode = "initial" | "more";
 const PAGE_SIZE = 18;
@@ -40,18 +40,12 @@ export default function SubscriptionsPage() {
   const [isLoadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState(1);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(true);
   const [unfollowingIds, setUnfollowingIds] = useState<Set<string>>(() => new Set());
 
-  const resolveHasMore = (itemsCount: number, pageToLoad: number, totalPages?: number) => {
-    if (typeof totalPages === "number") {
-      return pageToLoad < totalPages;
-    }
-    return itemsCount === PAGE_SIZE;
-  };
-
   const fetchFollowing = useCallback(
-    async (pageToLoad: number, mode: FetchMode) => {
+    async (pageToLoad: number, mode: FetchMode, cursor?: string | null) => {
       if (!user) return;
 
       try {
@@ -61,17 +55,16 @@ export default function SubscriptionsPage() {
           setLoadingMore(true);
         }
 
-        const idOrUsername = user.username || user.id;
-        const { data } = await getFollowing(idOrUsername, pageToLoad, PAGE_SIZE);
+        const { data } = await getMyFollowing(PAGE_SIZE, cursor);
         const nextFollowing = data.following ?? [];
-        const totalPages = data.pagination?.totalPages;
 
         setFollowing((prev) =>
           pageToLoad === 1 ? nextFollowing : mergeUniqueUsers(prev, nextFollowing),
         );
         setError(null);
         setPage(pageToLoad);
-        setHasMore(resolveHasMore(nextFollowing.length, pageToLoad, totalPages));
+        setNextCursor(data.nextCursor);
+        setHasMore(Boolean(data.nextCursor));
       } catch {
         if (mode === "initial") {
           setError("Unable to load subscriptions.");
@@ -91,13 +84,15 @@ export default function SubscriptionsPage() {
 
   useEffect(() => {
     if (!user) return;
-    fetchFollowing(1, "initial");
+    startTransition(() => {
+      void fetchFollowing(1, "initial", null);
+    });
   }, [fetchFollowing, user]);
 
   const loadMore = useCallback(() => {
     if (isLoading || isLoadingMore || !hasMore) return;
-    fetchFollowing(page + 1, "more");
-  }, [fetchFollowing, isLoading, isLoadingMore, hasMore, page]);
+    fetchFollowing(page + 1, "more", nextCursor);
+  }, [fetchFollowing, isLoading, isLoadingMore, hasMore, nextCursor, page]);
 
   const sentinelRef = useInfiniteScroll({
     hasMore,

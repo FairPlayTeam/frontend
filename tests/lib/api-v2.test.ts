@@ -1,0 +1,279 @@
+import assert from "node:assert/strict";
+import test, { afterEach } from "node:test";
+
+process.env.NEXT_PUBLIC_API_BASE_URL = "http://localhost:3000";
+const modules = Promise.all([
+  import("../../lib/api"),
+  import("../../lib/users"),
+  import("../../lib/video"),
+  import("../../lib/comments"),
+  import("../../lib/auth/api"),
+  import("../../lib/moderation"),
+]);
+const originalXhr = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest");
+afterEach(() => {
+  if (originalXhr) Object.defineProperty(globalThis, "XMLHttpRequest", originalXhr);
+  else Reflect.deleteProperty(globalThis, "XMLHttpRequest");
+});
+const publicId = "AbCdEf123_";
+const sessionId = "0d4e55cb-c278-4d74-a192-bf7c10888c7a";
+const wireUser = {
+  email: "alice@example.test",
+  username: "alice",
+  displayName: null,
+  bio: null,
+  role: "user",
+  avatarUrl: "/profiles/alice/avatar",
+  bannerUrl: null,
+};
+const profile = {
+  username: "alice",
+  displayName: null,
+  avatarUrl: null,
+  bannerUrl: null,
+  bio: null,
+  createdAt: "2026-10-22T00:00:00.000Z",
+  followerCount: 2,
+  followingCount: 1,
+  isFollowing: false,
+};
+
+test("manual current-user mapping works without UUID and tolerates profile outage", async () => {
+  const [{ api }, , , , auth] = await modules;
+  api.defaults.adapter = async (config) => {
+    if (config.url !== "/auth/me") throw new Error("Optional profile is unavailable");
+    return {
+      data: {
+        user: wireUser,
+        session: { id: "public_session", expiresAt: "2099-01-01T00:00:00.000Z" },
+      },
+      status: 200,
+      statusText: "OK",
+      headers: {},
+      config,
+    };
+  };
+  const response = await auth.getCurrentUser();
+  assert.equal(response.data.id, "alice");
+  assert.equal(response.data.avatarUrl, "http://localhost:3000/profiles/alice/avatar");
+  assert.equal(response.data.createdAt, undefined);
+});
+
+test("manual pagination uses public owner ids and passes opaque following cursors verbatim", async () => {
+  const [{ api }, users, , , , moderation] = await modules;
+  const urls: string[] = [];
+  api.defaults.adapter = async (config) => {
+    urls.push(config.url ?? "");
+    const data = config.url?.startsWith("/profiles/me/following")
+      ? {
+          profiles: [
+            { username: "bob", displayName: null, avatarUrl: null, followedAt: profile.createdAt },
+          ],
+          total: 1,
+          nextCursor: null,
+        }
+      : { videos: [], total: 0, nextCursor: null };
+    return { data, status: 200, statusText: "OK", headers: {}, config };
+  };
+  await users.getMyVideos(2, 10, { createdAt: profile.createdAt, publicId });
+  const following = await users.getMyFollowing(10, "opaque_cursor+/=");
+  await moderation.listModeratorVideos({
+    limit: 10,
+    cursor: { createdAt: profile.createdAt, id: sessionId },
+  });
+  assert.match(urls[0], /cursorPublicId=AbCdEf123_/);
+  assert.doesNotMatch(urls[0], /cursorId=/);
+  assert.equal(new URL(urls[1], "http://test").searchParams.get("cursor"), "opaque_cursor+/=");
+  assert.equal(following.data.following[0].id, "bob");
+  assert.equal(new URL(urls[2], "http://test").searchParams.get("cursorId"), sessionId);
+});
+
+test("literal [deleted] text remains distinct from the backend's deleted-root state", async () => {
+  const [{ api }, , , comments] = await modules;
+  api.defaults.adapter = async (config) => ({
+    data: {
+      comments: [
+        {
+          id: "c_" + "a".repeat(32),
+          content: "[deleted]",
+          isDeleted: false,
+          createdAt: profile.createdAt,
+          rootCommentId: null,
+          likeCount: 1,
+          viewerHasLiked: true,
+          replyCount: 0,
+          author: { username: "alice", displayName: null, avatarUrl: null },
+        },
+      ],
+      total: 1,
+      nextCursor: null,
+    },
+    status: 200,
+    statusText: "OK",
+    headers: {},
+    config,
+  });
+  const response = await comments.getVideoComments(publicId);
+  assert.equal(response.data.comments[0].isDeleted, false);
+  assert.equal(response.data.comments[0].user.id, "alice");
+  assert.equal(response.data.comments[0].likedByMe, true);
+});
+
+type UploadRequest = { url: string; data: unknown };
+function uploadAdapter(requests: UploadRequest[]): import("axios").AxiosAdapter {
+  return async (config) => {
+    const url = config.url ?? "";
+    const body = typeof config.data === "string" ? JSON.parse(config.data) : config.data;
+    requests.push({ url, data: body });
+    assert.doesNotMatch(url, /undefined/);
+    let data: unknown;
+    if (url === "/videos") {
+      assert.deepEqual(body, {
+        title: "Video",
+        description: null,
+        tags: ["test"],
+        license: "cc0",
+        allowComments: true,
+      });
+      data = { video: { publicId, title: "Video", thumbnailPath: null } };
+    } else {
+      assert.ok(url.startsWith(`/videos/${publicId}/upload/multipart/`));
+      if (url.endsWith("/parts/sign"))
+        data = {
+          uploadSessionId: sessionId,
+          expiresAt: "2099-01-01T00:00:00.000Z",
+          parts: body.partNumbers.map((partNumber: number) => ({
+            partNumber,
+            url: `https://storage.test/part-${partNumber}`,
+          })),
+        };
+      else
+        data = {
+          uploadSession: {
+            id: sessionId,
+            publicId,
+            expiresAt: "2099-01-01T00:00:00.000Z",
+            partSizeBytes: 4,
+            status: url.endsWith("/complete") ? "completed" : "initiated",
+          },
+        };
+    }
+    return { data, status: 200, statusText: "OK", headers: {}, config };
+  };
+}
+
+class TestXHR {
+  static sent: TestXHR[] = [];
+  static holdAt = 0;
+  status = 200;
+  timeout = 0;
+  withCredentials = true;
+  url = "";
+  body: Blob | null = null;
+  onload: (() => void) | null = null;
+  onabort: (() => void) | null = null;
+  upload: { onprogress?: (event: { loaded: number }) => void } = {};
+  open(method: string, url: string) {
+    assert.equal(method, "PUT");
+    this.url = url;
+  }
+  getResponseHeader(name: string) {
+    return name === "ETag" ? '"etag-part"' : null;
+  }
+  abort() {
+    this.onabort?.();
+  }
+  send(body: Blob) {
+    this.body = body;
+    TestXHR.sent.push(this);
+    assert.equal(this.withCredentials, false);
+    if (TestXHR.sent.length !== TestXHR.holdAt) queueMicrotask(() => this.onload?.());
+  }
+}
+
+test("manual upload uses the public id from an id-free response and exact v2 bodies", async () => {
+  const [{ api }] = await modules;
+  const { uploadVideo } = await import("../../app/upload/upload-api");
+  const requests: Array<{ url: string; data: unknown }> = [];
+  TestXHR.sent = [];
+  Object.defineProperty(globalThis, "XMLHttpRequest", { value: TestXHR, configurable: true });
+  api.defaults.adapter = uploadAdapter(requests);
+  const result = await uploadVideo({
+    file: new File([new Uint8Array(10)], "video.mp4", { type: "video/mp4" }),
+    values: { title: " Video ", tags: "test", license: "cc0", allowComments: true },
+  });
+  assert.equal(result.id, publicId);
+  assert.deepEqual(
+    TestXHR.sent.map((request) => request.body?.size),
+    [4, 4, 2],
+  );
+  assert.ok(
+    requests.some(
+      (request) =>
+        request.url.endsWith("/parts/sign") &&
+        JSON.stringify(request.data) === '{"partNumbers":[2]}',
+    ),
+  );
+  assert.deepEqual(requests.at(-1)?.data, {
+    parts: [1, 2, 3].map((partNumber) => ({ partNumber, etag: '"etag-part"' })),
+  });
+});
+
+test("upload observes completed parts during a slow PUT and stops observing after completion", async (context) => {
+  const [{ api }] = await modules;
+  const { uploadVideo } = await import("../../app/upload/upload-api");
+  const requests: UploadRequest[] = [];
+  api.defaults.adapter = uploadAdapter(requests);
+  TestXHR.sent = [];
+  TestXHR.holdAt = 2;
+  Object.defineProperty(globalThis, "XMLHttpRequest", { value: TestXHR, configurable: true });
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const uploading = uploadVideo({
+    file: new File([new Uint8Array(10)], "video.mp4"),
+    values: { title: " Video ", tags: "test", license: "cc0", allowComments: true },
+  });
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(TestXHR.sent.length, 2);
+    const before = requests.length;
+    context.mock.timers.tick(5_000);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(requests.length, before + 1);
+    assert.deepEqual(requests.at(-1)?.data, { partNumbers: [1] });
+  } finally {
+    TestXHR.sent[1]?.onload?.();
+    await uploading;
+    TestXHR.holdAt = 0;
+  }
+  const count = requests.length;
+  context.mock.timers.tick(10_000);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(requests.length, count);
+});
+
+test("ambiguous completion is never reported as success or automatically aborted", async () => {
+  const [{ api }] = await modules;
+  const { uploadVideo } = await import("../../app/upload/upload-api");
+  const requests: UploadRequest[] = [];
+  const adapter = uploadAdapter(requests);
+  api.defaults.adapter = async (config) => {
+    const response = await adapter(config);
+    if (config.url?.endsWith("/complete"))
+      response.data = { uploadSession: { status: "completing" } };
+    return response;
+  };
+  TestXHR.sent = [];
+  TestXHR.holdAt = 0;
+  Object.defineProperty(globalThis, "XMLHttpRequest", { value: TestXHR, configurable: true });
+  await assert.rejects(
+    uploadVideo({
+      file: new File([new Uint8Array(10)], "video.mp4"),
+      values: { title: "Video", tags: "test", license: "cc0", allowComments: true },
+    }),
+    /did not confirm/,
+  );
+  assert.equal(
+    requests.some((request) => request.url.endsWith("/abort")),
+    false,
+  );
+});

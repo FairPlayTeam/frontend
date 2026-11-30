@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
 import { NextRequest } from "next/server";
+import { isSameOriginRequest } from "@/lib/auth/request-origin";
 import { AUTH_SESSION_COOKIE } from "@/lib/auth/session-cookie";
 
 export const runtime = "nodejs";
@@ -43,17 +44,30 @@ function getResponseHeaders(headers: Headers) {
 }
 
 async function forwardRequest(request: NextRequest, path: string[]) {
+  if (request.method !== "GET" && request.method !== "HEAD" && !isSameOriginRequest(request)) {
+    return Response.json({ error: "Forbidden" }, { status: 403 });
+  }
+  if (
+    path.some((segment) => !segment || segment === "." || segment === "..") ||
+    ["auth/login", "auth/verify-email"].includes(path.join("/").replace(/\/+$/, ""))
+  ) {
+    return Response.json({ error: "NotFound" }, { status: 404 });
+  }
   const cookieStore = await cookies();
   const token = cookieStore.get(AUTH_SESSION_COOKIE)?.value?.trim() ?? null;
   const targetUrl = buildTargetUrl(path, request.nextUrl.search);
   const method = request.method.toUpperCase();
 
-  const upstreamResponse = await fetch(targetUrl, {
+  const init: RequestInit & { duplex?: "half" } = {
     method,
     headers: getForwardHeaders(request.headers, token),
     body: method === "GET" || method === "HEAD" ? undefined : request.body,
     duplex: method === "GET" || method === "HEAD" ? undefined : "half",
-  } as RequestInit & { duplex?: "half" });
+    cache: "no-store",
+    redirect: "manual",
+    signal: request.signal,
+  };
+  const upstreamResponse = await fetch(targetUrl, init);
 
   return new Response(upstreamResponse.body, {
     status: upstreamResponse.status,

@@ -1,3 +1,4 @@
+import { isSameOriginRequest } from "@/lib/auth/request-origin";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { getForwardedClientHeaders } from "@/lib/auth/forwarded-client-headers";
@@ -22,6 +23,8 @@ async function clearSessionCookie() {
 }
 
 export async function POST(request: Request) {
+  if (!isSameOriginRequest(request))
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   const payload = await request.json();
   const headers = getForwardedClientHeaders(request.headers);
   headers.set("Content-Type", "application/json");

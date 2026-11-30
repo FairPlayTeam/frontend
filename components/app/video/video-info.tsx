@@ -26,7 +26,7 @@ export function VideoInfo({ video }: { video: VideoDetails }) {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const { user, isUnavailable, errorMessage } = useAuth();
-  const isOwner = user?.id === video.userId;
+  const isOwner = user?.id === video.userId || user?.username === video.user?.username;
   const callbackUrl = useMemo(() => {
     const query = searchParams.toString();
     return query ? `${pathname}?${query}` : pathname;

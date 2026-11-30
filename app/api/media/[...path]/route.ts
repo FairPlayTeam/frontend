@@ -1,51 +1,23 @@
-import { cookies } from "next/headers";
-import { NextRequest } from "next/server";
-import { AUTH_SESSION_COOKIE } from "@/lib/auth/session-cookie";
+﻿import { NextRequest, NextResponse } from "next/server";
 
 export const runtime = "nodejs";
 
-function getApiBaseUrl() {
-  const apiBaseUrl = process.env.NEXT_PUBLIC_API_BASE_URL;
-
-  if (!apiBaseUrl) {
-    throw new Error("env variable NEXT_PUBLIC_API_BASE_URL is not defined");
-  }
-
-  return apiBaseUrl.replace(/\/$/, "");
-}
-
-function getResponseHeaders(headers: Headers) {
-  const nextHeaders = new Headers(headers);
-  nextHeaders.delete("content-length");
-  nextHeaders.delete("content-encoding");
-  nextHeaders.delete("transfer-encoding");
-  nextHeaders.delete("connection");
-  nextHeaders.delete("set-cookie");
-  return nextHeaders;
-}
-
-type RouteContext = {
-  params: Promise<{ path: string[] }>;
-};
-
-export async function GET(request: NextRequest, context: RouteContext) {
+// Preserve legacy image URLs without proxying media bodies or storage credentials.
+export async function GET(request: NextRequest, context: { params: Promise<{ path: string[] }> }) {
   const { path } = await context.params;
-  const cookieStore = await cookies();
-  const token = cookieStore.get(AUTH_SESSION_COOKIE)?.value?.trim();
-  const pathname = path.map(encodeURIComponent).join("/");
-  const targetUrl = `${getApiBaseUrl()}/${pathname}${request.nextUrl.search}`;
-  const headers = new Headers();
-
-  if (token) {
-    headers.set("Authorization", `Bearer ${token}`);
+  const name = path.join("/");
+  if (
+    !/^(?:profiles\/[^/]+\/(?:avatar|banner)|videos\/[A-Za-z0-9_]{10}\/(?:thumbnail|hls\/master\.m3u8|hls\/[A-Za-z0-9_]+\/(?:240p|480p|720p|1080p)\/(?:index\.m3u8|segments\/[^/]+)))$/.test(
+      name,
+    ) ||
+    path.some((segment) => segment === "." || segment === "..")
+  ) {
+    return NextResponse.json({ error: "NotFound" }, { status: 404 });
   }
-
-  const upstreamResponse = await fetch(targetUrl, {
-    headers,
-  });
-
-  return new Response(upstreamResponse.body, {
-    status: upstreamResponse.status,
-    headers: getResponseHeaders(upstreamResponse.headers),
-  });
+  const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL;
+  if (!apiBase) return NextResponse.json({ error: "ServiceUnavailable" }, { status: 503 });
+  return NextResponse.redirect(
+    `${apiBase.replace(/\/+$/, "")}/${path.map(encodeURIComponent).join("/")}${request.nextUrl.search}`,
+    { status: 307, headers: { "Cache-Control": "no-store" } },
+  );
 }

@@ -5,8 +5,8 @@ import { uploadImage } from "@/lib/uploads/images";
 
 const ALLOWED_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 
-const MAX_AVATAR_SIZE = 2 * 1024 * 1024;
-const MAX_BANNER_SIZE = 5 * 1024 * 1024;
+const MAX_AVATAR_SIZE = 3 * 1024 * 1024;
+const MAX_BANNER_SIZE = 3 * 1024 * 1024;
 
 function validate(file: File, maxSize: number) {
   if (!ALLOWED_TYPES.has(file.type)) {

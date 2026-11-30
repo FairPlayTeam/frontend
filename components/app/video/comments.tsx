@@ -17,17 +17,17 @@ import {
   addComment,
   deleteComment,
   getCommentReplies,
+  getVideoComments,
+  type CommentCursor,
   likeComment,
   unlikeComment,
   CommentItem,
 } from "@/lib/comments";
 import * as z from "zod";
+import { commentContentSchema } from "@/lib/comment-schema";
 
 const commentSchema = z.object({
-  content: z
-    .string()
-    .min(1, "Comment is required")
-    .max(500, "Comment cannot be longer than 500 characters."),
+  content: commentContentSchema,
 });
 
 type CommentForm = z.infer<typeof commentSchema>;
@@ -36,16 +36,27 @@ interface CommentsProps {
   videoId: string;
   initialComments: CommentItem[];
   allowComments?: boolean;
+  initialNextCursor?: CommentCursor | null;
+  videoOwnerUsername?: string;
 }
 
 interface CommentProps {
   comment: CommentItem;
   videoId: string;
-  onReplySuccess?: () => void;
+  onReplyCreated?: (reply: CommentItem) => void;
   onDelete?: (commentId: string) => void;
+  allowReplies?: boolean;
+  videoOwnerUsername?: string;
 }
 
-function Comment({ comment, videoId, onReplySuccess, onDelete }: CommentProps) {
+function Comment({
+  comment,
+  videoId,
+  onReplyCreated,
+  onDelete,
+  allowReplies = true,
+  videoOwnerUsername,
+}: CommentProps) {
   const { user } = useAuth();
 
   const [isReplying, setIsReplying] = useState<boolean>(false);
@@ -55,12 +66,18 @@ function Comment({ comment, videoId, onReplySuccess, onDelete }: CommentProps) {
   const [isSubmittingReply, setIsSubmittingReply] = useState<boolean>(false);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
 
+  const [replyCursor, setReplyCursor] = useState<CommentCursor | null>(null);
+  const [repliesLoaded, setRepliesLoaded] = useState(false);
   const [replies, setReplies] = useState<CommentItem[]>([]);
   const [localComment, setLocalComment] = useState<CommentItem>(comment);
 
   const isStaff = user?.role === "moderator" || user?.role === "admin";
-  const canDelete = !!user && (user.id === localComment.user.id || isStaff);
-  const isDeleted = localComment.content === "[deleted]";
+  const canDelete =
+    !!user &&
+    (user.username === localComment.user.username ||
+      user.username === videoOwnerUsername ||
+      isStaff);
+  const isDeleted = localComment.isDeleted;
 
   const form = useForm<CommentForm>({
     resolver: zodResolver(commentSchema),
@@ -71,17 +88,25 @@ function Comment({ comment, videoId, onReplySuccess, onDelete }: CommentProps) {
   const replyContent = useWatch({ control: form.control, name: "content" }) ?? "";
 
   const onSubmit = async ({ content }: CommentForm) => {
+    if (!allowReplies || isDeleted) return;
     setIsSubmittingReply(true);
     try {
-      const response = await addComment(videoId, content, comment.id);
+      const response = await addComment(
+        videoId,
+        content,
+        comment.rootCommentId ?? comment.id,
+        comment.rootCommentId ? comment.id : undefined,
+      );
 
-      setReplies((prev) => [response.data.comment, ...prev]);
+      if (comment.rootCommentId) {
+        onReplyCreated?.(response.data.comment);
+      } else {
+        appendReply(response.data.comment);
+      }
       setIsReplying(false);
       setShowReplies(true);
 
       form.setValue("content", "");
-
-      onReplySuccess?.();
     } catch {
       toast.error("Failed to post reply.");
     } finally {
@@ -89,12 +114,17 @@ function Comment({ comment, videoId, onReplySuccess, onDelete }: CommentProps) {
     }
   };
 
+  const appendReply = (reply: CommentItem) => {
+    setReplies((prev) => [...prev, reply]);
+    setLocalComment((prev) => ({ ...prev, _count: { replies: (prev._count?.replies ?? 0) + 1 } }));
+  };
+
   const handleLike = async () => {
     if (!user) return;
 
     try {
       if (localComment.likedByMe) {
-        await unlikeComment(comment.id);
+        await unlikeComment(videoId, comment.id);
 
         setLocalComment((prev) => ({
           ...prev,
@@ -102,7 +132,7 @@ function Comment({ comment, videoId, onReplySuccess, onDelete }: CommentProps) {
           likedByMe: false,
         }));
       } else {
-        await likeComment(comment.id);
+        await likeComment(videoId, comment.id);
 
         setLocalComment((prev) => ({
           ...prev,
@@ -116,7 +146,7 @@ function Comment({ comment, videoId, onReplySuccess, onDelete }: CommentProps) {
   };
 
   const fetchReplies = async () => {
-    if (replies.length > 0) {
+    if (repliesLoaded) {
       setShowReplies(!showReplies);
       return;
     }
@@ -124,12 +154,40 @@ function Comment({ comment, videoId, onReplySuccess, onDelete }: CommentProps) {
     setIsLoadingReplies(true);
 
     try {
-      const response = await getCommentReplies(comment.id);
+      const response = await getCommentReplies(videoId, comment.id);
 
-      setReplies(response.data.replies);
+      setReplies((previous) => [
+        ...response.data.replies,
+        ...previous.filter((reply) => !response.data.replies.some((item) => item.id === reply.id)),
+      ]);
+      setRepliesLoaded(true);
+      setReplyCursor(response.data.pagination.nextCursor);
       setShowReplies(true);
     } catch {
       toast.error("Failed to load replies.");
+    } finally {
+      setIsLoadingReplies(false);
+    }
+  };
+
+  const loadMoreReplies = async () => {
+    if (!replyCursor || isLoadingReplies) return;
+    setIsLoadingReplies(true);
+    try {
+      const response = await getCommentReplies(videoId, comment.id, 1, 20, replyCursor);
+      setReplies((prev) =>
+        [
+          ...prev,
+          ...response.data.replies.filter((reply) => !prev.some((item) => item.id === reply.id)),
+        ].sort(
+          (a, b) =>
+            Date.parse(a.createdAt) - Date.parse(b.createdAt) ||
+            (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+        ),
+      );
+      setReplyCursor(response.data.pagination.nextCursor);
+    } catch {
+      toast.error("Failed to load more replies.");
     } finally {
       setIsLoadingReplies(false);
     }
@@ -140,11 +198,27 @@ function Comment({ comment, videoId, onReplySuccess, onDelete }: CommentProps) {
 
     setIsDeleting(true);
     try {
-      const response = await deleteComment(localComment.id);
+      const response = await deleteComment(videoId, localComment.id);
       const wasSoftDeleted = response.data?.deletionMode === "soft";
 
-      if (wasSoftDeleted) {
-        setLocalComment((prev) => ({ ...prev, content: "[deleted]" }));
+      if (
+        wasSoftDeleted &&
+        !localComment.rootCommentId &&
+        (localComment._count?.replies ?? 0) > 0
+      ) {
+        setLocalComment((prev) => ({
+          ...prev,
+          content: "[deleted]",
+          isDeleted: true,
+          likeCount: 0,
+          likedByMe: false,
+          user: {
+            id: "deleted",
+            username: "deleted",
+            displayName: "Deleted user",
+            avatarUrl: null,
+          },
+        }));
         return;
       }
 
@@ -174,7 +248,7 @@ function Comment({ comment, videoId, onReplySuccess, onDelete }: CommentProps) {
     <div className="flex gap-4">
       <UserAvatar user={localComment.user} size="lg" />
       <div className="flex flex-col gap-2 w-full">
-        <Link href={"/channel/" + localComment.user.username}>
+        <Link href={isDeleted ? "#comments" : "/channel/" + localComment.user.username}>
           <div className="flex items-center gap-2">
             <span className="text-sm font-semibold text-foreground">
               {localComment.user.displayName || localComment.user.username}
@@ -188,7 +262,10 @@ function Comment({ comment, videoId, onReplySuccess, onDelete }: CommentProps) {
           </div>
         </Link>
 
-        <p className="text-sm text-foreground whitespace-pre-wrap">{localComment.content}</p>
+        <p className="text-sm text-foreground whitespace-pre-wrap">
+          {localComment.replyingTo ? `@${localComment.replyingTo.username} ` : ""}
+          {localComment.content}
+        </p>
         <div className="flex items-center gap-2">
           <div className="flex items-center gap-1 text-sm">
             <Button
@@ -196,7 +273,7 @@ function Comment({ comment, videoId, onReplySuccess, onDelete }: CommentProps) {
               variant="ghost"
               className="rounded-full text-foreground hover:bg-accent"
               onClick={handleLike}
-              disabled={!user}
+              disabled={!user || isDeleted}
               aria-label={localComment.likedByMe ? "Unlike comment" : "Like comment"}
             >
               {localComment.likedByMe ? <ThumbsUp className="fill-current" /> : <ThumbsUp />}
@@ -207,7 +284,7 @@ function Comment({ comment, videoId, onReplySuccess, onDelete }: CommentProps) {
             size="sm"
             variant="ghost"
             onClick={() => setIsReplying(!isReplying)}
-            disabled={!user}
+            disabled={!user || !allowReplies || isDeleted}
             className="flex items-center gap-2 rounded-full text-sm text-foreground hover:bg-accent"
             aria-label={isReplying ? "Cancel reply" : "Reply to comment"}
           >
@@ -228,7 +305,7 @@ function Comment({ comment, videoId, onReplySuccess, onDelete }: CommentProps) {
           )}
         </div>
 
-        {isReplying && (
+        {isReplying && allowReplies && !isDeleted && (
           <form onSubmit={form.handleSubmit(onSubmit)} className="mt-4 mb-4">
             <div className="flex gap-3">
               <UserAvatar user={user} size="lg" />
@@ -292,11 +369,19 @@ function Comment({ comment, videoId, onReplySuccess, onDelete }: CommentProps) {
             {isLoadingReplies && (
               <div className="text-xs text-muted-foreground">Loading replies...</div>
             )}
+            {replyCursor ? (
+              <Button variant="ghost" onClick={loadMoreReplies} disabled={isLoadingReplies}>
+                Load more replies
+              </Button>
+            ) : null}
             {replies.map((reply) => (
               <Comment
                 key={reply.id}
                 comment={reply}
                 videoId={videoId}
+                allowReplies={allowReplies && !isDeleted}
+                videoOwnerUsername={videoOwnerUsername}
+                onReplyCreated={appendReply}
                 onDelete={handleReplyDelete}
               />
             ))}
@@ -307,10 +392,36 @@ function Comment({ comment, videoId, onReplySuccess, onDelete }: CommentProps) {
   );
 }
 
-export function Comments({ videoId, initialComments, allowComments = true }: CommentsProps) {
+export function Comments({
+  videoId,
+  initialComments,
+  allowComments = true,
+  initialNextCursor = null,
+  videoOwnerUsername,
+}: CommentsProps) {
   const { user, isUnavailable, errorMessage } = useAuth();
 
   const [comments, setComments] = useState<CommentItem[]>(initialComments);
+  const [nextCursor, setNextCursor] = useState(initialNextCursor);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const loadMore = async () => {
+    if (!nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const response = await getVideoComments(videoId, { cursor: nextCursor });
+      setComments((prev) => [
+        ...prev,
+        ...response.data.comments.filter(
+          (item) => !prev.some((existing) => existing.id === item.id),
+        ),
+      ]);
+      setNextCursor(response.data.pagination.nextCursor);
+    } catch {
+      toast.error("Failed to load more comments.");
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   const form = useForm<CommentForm>({
     resolver: zodResolver(commentSchema),
@@ -397,12 +508,19 @@ export function Comments({ videoId, initialComments, allowComments = true }: Com
         </div>
       )}
 
+      {nextCursor ? (
+        <Button variant="ghost" onClick={loadMore} disabled={loadingMore}>
+          {loadingMore ? "Loading..." : "Load more comments"}
+        </Button>
+      ) : null}
       <div className="space-y-6">
         {comments.map((comment) => (
           <Comment
             key={comment.id}
             comment={comment}
             videoId={videoId}
+            allowReplies={allowComments}
+            videoOwnerUsername={videoOwnerUsername}
             onDelete={handleCommentDelete}
           />
         ))}

@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { cache } from "react";
 import ChannelPageClient from "./channel-page-client";
 import { getUserServer, getUserVideosServer } from "@/lib/users";
+import { getServerSessionToken } from "@/lib/auth/server-session";
 import {
   DEFAULT_OG_IMAGE,
   DEFAULT_OPEN_GRAPH_IMAGE,
@@ -15,10 +16,17 @@ const PAGE_SIZE = 10;
 type Params = { username: string };
 
 const fetchChannelData = cache(async (username: string) => {
-  const [userResult, videosResult] = await Promise.all([
-    getUserServer(username, { next: { revalidate: 300 } }),
+  const sessionToken = await getServerSessionToken();
+  const headers = sessionToken ? { Authorization: `Bearer ${sessionToken}` } : undefined;
+  const [profileResult, videoResult] = await Promise.allSettled([
+    getUserServer(username, { headers, cache: "no-store" }),
     getUserVideosServer(username, 1, PAGE_SIZE, { next: { revalidate: 60 } }),
   ]);
+
+  if (profileResult.status === "rejected") throw profileResult.reason;
+  const userResult = profileResult.value;
+  const videosResult =
+    videoResult.status === "fulfilled" ? videoResult.value : { data: null, status: 503 };
 
   if (userResult.status === 404) {
     return { user: null, videos: [] };
@@ -29,9 +37,14 @@ const fetchChannelData = cache(async (username: string) => {
   }
 
   return {
-    user: userResult.data,
+    user: {
+      ...userResult.data,
+      videoCount: videosResult.data?.pagination?.totalItems ?? null,
+    },
     videos: videosResult.data?.videos ?? [],
     totalPages: videosResult.data?.pagination?.totalPages,
+    nextCursor: videosResult.data?.pagination?.nextCursor as
+      { createdAt: string; publicId: string } | null | undefined,
   };
 });
 
@@ -100,6 +113,7 @@ export default async function ChannelPage({ params }: { params: Promise<Params> 
       initialUser={data.user}
       initialVideos={data.videos}
       initialTotalPages={data.totalPages}
+      initialNextCursor={data.nextCursor}
     />
   );
 }

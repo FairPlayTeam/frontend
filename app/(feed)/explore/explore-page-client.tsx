@@ -1,9 +1,9 @@
 ﻿"use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { startTransition, useCallback, useEffect, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { VideoCard } from "@/components/app/video/video-card";
-import { getVideos, type VideoDetails } from "@/lib/video";
+import { getVideos, type VideoCursor, type VideoDetails } from "@/lib/video";
 import { Spinner } from "@/components/ui/spinner";
 import {
   AlertDialog,
@@ -38,12 +38,14 @@ function mergeUniqueById(prev: VideoDetails[], next: VideoDetails[]) {
 type ExplorePageClientProps = {
   initialVideos: VideoDetails[];
   initialTotalPages?: number;
+  initialNextCursor?: VideoCursor | null;
   initialError?: string | null;
 };
 
 export default function ExplorePageClient({
   initialVideos,
   initialTotalPages,
+  initialNextCursor,
   initialError,
 }: ExplorePageClientProps) {
   const router = useRouter();
@@ -62,6 +64,7 @@ export default function ExplorePageClient({
   const [isPopupOpen, setIsPopupOpen] = useState<boolean>(false);
 
   const [page, setPage] = useState<number>(1);
+  const [nextCursor, setNextCursor] = useState<VideoCursor | null>(initialNextCursor ?? null);
 
   const [hasMore, setHasMore] = useState<boolean>(() => {
     if (typeof initialTotalPages === "number") {
@@ -70,47 +73,45 @@ export default function ExplorePageClient({
     return initialVideos.length === PAGE_SIZE;
   });
 
-  const resolveHasMore = (itemsCount: number, pageToLoad: number, totalPages?: number) => {
-    if (typeof totalPages === "number") {
-      return pageToLoad < totalPages;
-    }
-    return itemsCount === PAGE_SIZE;
-  };
+  const fetchVideos = useCallback(
+    async (pageToLoad: number, mode: "initial" | "more", cursor?: VideoCursor | null) => {
+      try {
+        if (mode === "initial") {
+          setLoading(true);
+        } else {
+          setLoadingMore(true);
+        }
 
-  const fetchVideos = useCallback(async (pageToLoad: number, mode: "initial" | "more") => {
-    try {
-      if (mode === "initial") {
-        setLoading(true);
-      } else {
-        setLoadingMore(true);
+        const { data } = await getVideos(pageToLoad, PAGE_SIZE, cursor);
+        const nextVideos = data.videos ?? [];
+        setVideos((prev) => (pageToLoad === 1 ? nextVideos : mergeUniqueById(prev, nextVideos)));
+        setError(null);
+        setPage(pageToLoad);
+        const responseCursor = data.pagination?.nextCursor as VideoCursor | null | undefined;
+        setNextCursor(responseCursor ?? null);
+        setHasMore(Boolean(responseCursor));
+      } catch {
+        if (mode === "initial") {
+          setError("Unable to load videos. Please try later.");
+        }
+        toast.error("Error while fetching videos.", { position: "bottom-right" });
+        setHasMore(false);
+      } finally {
+        if (mode === "initial") {
+          setLoading(false);
+        } else {
+          setLoadingMore(false);
+        }
       }
-
-      const { data } = await getVideos(pageToLoad, PAGE_SIZE);
-      const nextVideos = data.videos ?? [];
-      const totalPages = data.pagination?.totalPages;
-
-      setVideos((prev) => (pageToLoad === 1 ? nextVideos : mergeUniqueById(prev, nextVideos)));
-      setError(null);
-      setPage(pageToLoad);
-      setHasMore(resolveHasMore(nextVideos.length, pageToLoad, totalPages));
-    } catch {
-      if (mode === "initial") {
-        setError("Unable to load videos. Please try later.");
-      }
-      toast.error("Error while fetching videos.", { position: "bottom-right" });
-      setHasMore(false);
-    } finally {
-      if (mode === "initial") {
-        setLoading(false);
-      } else {
-        setLoadingMore(false);
-      }
-    }
-  }, []);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!shouldFetchInit) return;
-    fetchVideos(1, "initial");
+    startTransition(() => {
+      void fetchVideos(1, "initial", null);
+    });
   }, [fetchVideos, shouldFetchInit]);
 
   const removePopupParam = useCallback(() => {
@@ -129,17 +130,16 @@ export default function ExplorePageClient({
   useEffect(() => {
     if (!params.has("popup")) return;
 
-    const hasDismissedPopup =
-      window.localStorage.getItem(EXPLORE_POPUP_DISMISSED_KEY) === "true";
+    const hasDismissedPopup = window.localStorage.getItem(EXPLORE_POPUP_DISMISSED_KEY) === "true";
 
-    setIsPopupOpen(!hasDismissedPopup);
+    startTransition(() => setIsPopupOpen(!hasDismissedPopup));
     removePopupParam();
   }, [params, removePopupParam]);
 
   const loadMore = useCallback(() => {
     if (isLoading || isLoadingMore || !hasMore) return;
-    fetchVideos(page + 1, "more");
-  }, [fetchVideos, hasMore, isLoading, isLoadingMore, page]);
+    fetchVideos(page + 1, "more", nextCursor);
+  }, [fetchVideos, hasMore, isLoading, isLoadingMore, nextCursor, page]);
 
   const sentinelRef = useInfiniteScroll({
     hasMore,

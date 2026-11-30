@@ -6,17 +6,14 @@ import { toast } from "sonner";
 import { SearchResultsList } from "@/components/app/search/search-results-list";
 import { Spinner } from "@/components/ui/spinner";
 import useInfiniteScroll from "@/hooks/use-infinite-scroll";
-import { searchVideos, type SearchResultItem, type SearchVideosResponse } from "@/lib/video";
+import {
+  searchVideos,
+  type SearchResultItem,
+  type SearchVideosResponse,
+  type VideoCursor,
+} from "@/lib/video";
 
 const PAGE_SIZE = 10;
-
-function resolveHasMore(itemsCount: number, pageLoaded: number, totalPages?: number): boolean {
-  if (typeof totalPages === "number") {
-    return pageLoaded < totalPages && itemsCount > 0;
-  }
-
-  return itemsCount === PAGE_SIZE;
-}
 
 function getResultKey(result: SearchResultItem): string {
   return result.type === "video" ? `video:${result.video.id}` : `creator:${result.creator.id}`;
@@ -58,6 +55,7 @@ interface SearchState {
   errorMessage: string | null;
   page: number;
   hasMore: boolean;
+  nextCursor: VideoCursor | null;
 }
 
 type SearchAction =
@@ -68,6 +66,7 @@ type SearchAction =
       results: SearchResultItem[];
       page: number;
       hasMore: boolean;
+      nextCursor: VideoCursor | null;
     }
   | { type: "FETCH_ERROR"; mode: "initial" | "more"; message: string }
   | { type: "RESET" };
@@ -78,6 +77,7 @@ const initialState: SearchState = {
   errorMessage: null,
   page: 1,
   hasMore: false,
+  nextCursor: null,
 };
 
 function searchReducer(state: SearchState, action: SearchAction): SearchState {
@@ -98,6 +98,7 @@ function searchReducer(state: SearchState, action: SearchAction): SearchState {
             : mergeUniqueResults(state.results, action.results),
         page: action.page,
         hasMore: action.hasMore,
+        nextCursor: action.nextCursor,
         errorMessage: null,
       };
     case "FETCH_ERROR":
@@ -130,7 +131,7 @@ export default function SearchClient() {
   const normalizedQuery = query.trim();
 
   const [state, dispatch] = useReducer(searchReducer, initialState);
-  const { results, status, errorMessage, page, hasMore } = state;
+  const { results, status, errorMessage, page, hasMore, nextCursor } = state;
 
   const queryRef = useRef(query);
   useEffect(() => {
@@ -138,25 +139,27 @@ export default function SearchClient() {
   }, [query]);
 
   const fetchResults = useCallback(
-    async (pageToLoad: number, mode: "initial" | "more") => {
-      if (!normalizedQuery) return;
+    async (pageToLoad: number, mode: "initial" | "more", cursor?: VideoCursor | null) => {
+      if (normalizedQuery.length < 2) return;
 
       dispatch({ type: "FETCH_START", mode });
 
       try {
-        const res = await searchVideos(normalizedQuery, pageToLoad, PAGE_SIZE);
+        const res = await searchVideos(normalizedQuery, pageToLoad, PAGE_SIZE, cursor);
 
         if (queryRef.current !== query) return;
 
         const nextResults = normalizeResults(res.data);
-        const totalPages = res.data.pagination?.results?.totalPages;
+        const responseCursor = res.data.pagination?.results?.nextCursor as
+          VideoCursor | null | undefined;
 
         dispatch({
           type: "FETCH_SUCCESS",
           mode,
           results: nextResults,
           page: pageToLoad,
-          hasMore: resolveHasMore(nextResults.length, pageToLoad, totalPages),
+          hasMore: Boolean(responseCursor),
+          nextCursor: responseCursor ?? null,
         });
       } catch (err: unknown) {
         if (queryRef.current !== query) return;
@@ -173,18 +176,18 @@ export default function SearchClient() {
   );
 
   useEffect(() => {
-    if (!normalizedQuery) {
+    if (normalizedQuery.length < 2) {
       dispatch({ type: "RESET" });
       return;
     }
 
-    fetchResults(1, "initial");
+    fetchResults(1, "initial", null);
   }, [fetchResults, normalizedQuery]);
 
   const loadMore = useCallback(() => {
     if (status === "loading" || status === "loadingMore" || !hasMore) return;
-    fetchResults(page + 1, "more");
-  }, [fetchResults, hasMore, page, status]);
+    fetchResults(page + 1, "more", nextCursor);
+  }, [fetchResults, hasMore, nextCursor, page, status]);
 
   const sentinelRef = useInfiniteScroll({
     hasMore,
@@ -195,6 +198,7 @@ export default function SearchClient() {
   const isLoading = status === "loading";
   const isLoadingMore = status === "loadingMore";
   const isEmpty = status === "ready" && results.length === 0;
+  const isQueryTooShort = normalizedQuery.length === 1;
 
   return (
     <div className="mx-auto max-w-4xl p-4">
@@ -207,6 +211,12 @@ export default function SearchClient() {
         {isEmpty && "No results found."}
         {status === "ready" && results.length > 0 && `${results.length} results loaded.`}
       </div>
+
+      {isQueryTooShort ? (
+        <p className="py-10 text-center text-sm text-muted-foreground">
+          Enter at least two characters to search.
+        </p>
+      ) : null}
 
       {isLoading && (
         <div className="grid h-[calc(100vh-5rem)] w-full place-items-center">
