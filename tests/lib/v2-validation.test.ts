@@ -77,6 +77,45 @@ test("video metadata accepts the v2 limits and tag semantics", () => {
   );
 });
 
+test("configured public origin supports a reverse proxy and rejects foreign origins", () => {
+  const previousOrigin = process.env.APP_ORIGIN;
+  const request = (origin: string, extraHeaders: Record<string, string> = {}) =>
+    new Request("http://localhost:3000/api/auth/login", {
+      headers: { Origin: origin, ...extraHeaders },
+    });
+  try {
+    process.env.APP_ORIGIN = "https://fairplayvideo.org";
+    assert.equal(isSameOriginRequest(request("https://fairplayvideo.org")), true);
+    for (const origin of [
+      "https://other.test",
+      "http://fairplayvideo.org",
+      "https://fairplayvideo.org:444",
+      "https://fairplayvideo.org.other.test",
+      "http://localhost:3000",
+      "null",
+    ]) {
+      assert.equal(isSameOriginRequest(request(origin)), false, origin);
+    }
+    assert.equal(
+      isSameOriginRequest(request("https://other.test", {
+        "X-Forwarded-Host": "other.test",
+        "X-Forwarded-Proto": "https",
+      })),
+      false,
+    );
+    process.env.APP_ORIGIN = "invalid";
+    assert.equal(isSameOriginRequest(request("https://fairplayvideo.org")), false);
+
+    delete process.env.APP_ORIGIN;
+    assert.equal(isSameOriginRequest(request("http://localhost:3000")), true);
+    assert.equal(isSameOriginRequest(request("https://other.test")), false);
+    assert.equal(isSameOriginRequest(new Request("http://localhost:3000/api/auth/login")), true);
+  } finally {
+    if (previousOrigin === undefined) delete process.env.APP_ORIGIN;
+    else process.env.APP_ORIGIN = previousOrigin;
+  }
+});
+
 test("optional media fails independently and cookie-backed writes require the same origin", () => {
   process.env.NEXT_PUBLIC_API_BASE_URL = "http://localhost:3000";
   assert.equal(

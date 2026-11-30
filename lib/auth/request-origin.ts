@@ -1,4 +1,11 @@
 export function isSameOriginRequest(request: Pick<Request, "url" | "headers">): boolean {
   const origin = request.headers.get("origin");
-  return !origin || origin === new URL(request.url).origin;
+  if (!origin) return true;
+
+  try {
+    const expectedOrigin = new URL(process.env.APP_ORIGIN || request.url).origin;
+    return origin === expectedOrigin;
+  } catch {
+    return false;
+  }
 }
