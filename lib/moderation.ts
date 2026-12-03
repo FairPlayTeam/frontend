@@ -27,6 +27,14 @@ export type ModVideoItem = {
   createdAt: string;
 };
 
+export type ModerationFilter = ModVideoItem["moderationStatus"] | "scheduled_deletion" | "";
+
+export function matchesModerationFilter(video: ModVideoItem, filter: ModerationFilter) {
+  if (filter === "") return true;
+  if (filter === "scheduled_deletion") return video.deletionRequestedAt !== null;
+  return video.deletionRequestedAt === null && video.moderationStatus === filter;
+}
+
 type ApiModeratorVideo = {
   id: string;
   publicId: string;
@@ -110,6 +118,33 @@ export async function listModeratorVideos(
       },
     },
   };
+}
+
+export async function getModeratorVideoPage(
+  params: Omit<NonNullable<Parameters<typeof listModeratorVideos>[0]>, "moderationStatus"> & {
+    moderationStatus?: ModerationFilter;
+  } = {},
+) {
+  const { moderationStatus = "pending", ...apiParams } = params;
+  let cursor = apiParams.cursor;
+
+  // The API has no deletion filter. Skip empty filtered pages while retaining its cursor.
+  while (true) {
+    const response = await listModeratorVideos({
+      ...apiParams,
+      moderationStatus:
+        moderationStatus === "scheduled_deletion" || moderationStatus === ""
+          ? undefined
+          : moderationStatus,
+      cursor,
+    });
+    const videos = response.data.videos.filter((video) =>
+      matchesModerationFilter(video, moderationStatus),
+    );
+    const nextCursor = response.data.pagination.nextCursor ?? null;
+    if (videos.length > 0 || !nextCursor) return { videos, nextCursor };
+    cursor = nextCursor;
+  }
 }
 
 export async function requestModerationDeletion(id: string, reason: string) {

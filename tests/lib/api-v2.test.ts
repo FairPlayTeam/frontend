@@ -88,6 +88,110 @@ test("manual pagination uses public owner ids and passes opaque following cursor
   assert.equal(new URL(urls[2], "http://test").searchParams.get("cursorId"), sessionId);
 });
 
+function moderatorVideo(id: string, scheduled: boolean, status = "pending") {
+  return {
+    id,
+    publicId,
+    ownerId: "owner",
+    username: "alice",
+    title: id,
+    thumbnailPath: null,
+    processingStatus: "ready",
+    moderationStatus: status,
+    visibility: "public",
+    deletionRequestedAt: scheduled ? profile.createdAt : null,
+    deletionReason: scheduled ? "Policy violation" : null,
+    deletionOrigin: scheduled ? "moderator" : null,
+    createdAt: profile.createdAt,
+  };
+}
+
+test("default moderation skips scheduled-only pages and preserves the continuation cursor", async () => {
+  const [{ api }, , , , , moderation] = await modules;
+  const queries: URLSearchParams[] = [];
+  const firstCursor = { createdAt: profile.createdAt, id: "scheduled-first" };
+  const secondCursor = { createdAt: profile.createdAt, id: "scheduled-second" };
+  api.defaults.adapter = async (config) => {
+    const query = new URL(config.url!, "http://test").searchParams;
+    queries.push(query);
+    const cursor = query.get("cursorId");
+    const data = !cursor
+      ? { videos: [moderatorVideo(firstCursor.id, true)], nextCursor: firstCursor }
+      : cursor === firstCursor.id
+        ? {
+            videos: [moderatorVideo("pending-first", false), moderatorVideo(secondCursor.id, true)],
+            nextCursor: secondCursor,
+          }
+        : { videos: [moderatorVideo("pending-second", false)], nextCursor: null };
+    return { data: { ...data, total: 4 }, status: 200, statusText: "OK", headers: {}, config };
+  };
+
+  const firstPage = await moderation.getModeratorVideoPage({ limit: 2, search: "policy" });
+  assert.deepEqual(
+    firstPage.videos.map((video) => video.id),
+    ["pending-first"],
+  );
+  assert.deepEqual(firstPage.nextCursor, secondCursor);
+  const nextPage = await moderation.getModeratorVideoPage({
+    limit: 2,
+    search: "policy",
+    cursor: firstPage.nextCursor,
+  });
+  assert.deepEqual(
+    nextPage.videos.map((video) => video.id),
+    ["pending-second"],
+  );
+  assert.equal(nextPage.nextCursor, null);
+  assert.deepEqual(
+    queries.map((query) => query.get("cursorId")),
+    [null, firstCursor.id, secondCursor.id],
+  );
+  for (const query of queries) {
+    assert.equal(query.get("moderationStatus"), "pending");
+    assert.equal(query.get("search"), "policy");
+    assert.equal(query.get("limit"), "2");
+  }
+  assert.equal(
+    moderation.matchesModerationFilter(
+      { ...firstPage.videos[0], deletionRequestedAt: profile.createdAt },
+      "pending",
+    ),
+    false,
+  );
+});
+
+test("scheduled deletion spans moderation statuses while All includes active and scheduled videos", async () => {
+  const [{ api }, , , , , moderation] = await modules;
+  api.defaults.adapter = async (config) => {
+    const query = new URL(config.url!, "http://test").searchParams;
+    assert.equal(query.has("moderationStatus"), false);
+    return {
+      data: {
+        videos: [moderatorVideo("pending", false), moderatorVideo("scheduled", true, "approved")],
+        total: 2,
+        nextCursor: null,
+      },
+      status: 200,
+      statusText: "OK",
+      headers: {},
+      config,
+    };
+  };
+
+  const scheduled = await moderation.getModeratorVideoPage({
+    moderationStatus: "scheduled_deletion",
+  });
+  assert.deepEqual(
+    scheduled.videos.map((video) => video.id),
+    ["scheduled"],
+  );
+  const all = await moderation.getModeratorVideoPage({ moderationStatus: "" });
+  assert.deepEqual(
+    all.videos.map((video) => video.id),
+    ["pending", "scheduled"],
+  );
+});
+
 test("moderation sends the moderator's reason for rejection and deletion, but not approval", async () => {
   const [{ api }, , , , , moderation] = await modules;
   const requests: Array<{ url: string | undefined; body: unknown }> = [];

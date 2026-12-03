@@ -29,7 +29,8 @@ import {
 import { ModVideoCard } from "@/components/app/video/mod-video-card";
 
 import {
-  listModeratorVideos,
+  getModeratorVideoPage,
+  matchesModerationFilter,
   MODERATION_REASON_MAX_LENGTH,
   moderationReasonSchema,
   requestModerationDeletion,
@@ -42,11 +43,11 @@ import { useAuth } from "@/context/auth-context";
 
 type LoadState = "idle" | "loading" | "ready" | "error";
 
-type ModeratorListParams = NonNullable<Parameters<typeof listModeratorVideos>[0]>;
+type ModeratorListParams = NonNullable<Parameters<typeof getModeratorVideoPage>[0]>;
 
 type Filters = {
   search: string;
-  moderationStatus: ModeratorListParams["moderationStatus"] | "";
+  moderationStatus: NonNullable<ModeratorListParams["moderationStatus"]>;
   processingStatus: ModeratorListParams["processingStatus"] | "";
   sort: "newest" | "oldest";
 };
@@ -61,7 +62,10 @@ const DEFAULT_FILTERS: Filters = {
 };
 
 const isModerationStatus = (value: string): value is NonNullable<Filters["moderationStatus"]> =>
-  value === "pending" || value === "approved" || value === "rejected";
+  value === "pending" ||
+  value === "approved" ||
+  value === "rejected" ||
+  value === "scheduled_deletion";
 
 const isProcessingStatus = (value: string): value is NonNullable<Filters["processingStatus"]> =>
   ["draft", "uploading", "queued", "processing", "ready", "failed"].includes(value);
@@ -220,20 +224,20 @@ export default function ModerationPage() {
       setError(null);
 
       try {
-        const params: Parameters<typeof listModeratorVideos>[0] = {
+        const params: ModeratorListParams = {
           page: 1,
           limit: PAGE_SIZE,
+          moderationStatus: filters.moderationStatus,
         };
         if (filters.search) params.search = filters.search;
-        if (filters.moderationStatus) params.moderationStatus = filters.moderationStatus;
         if (filters.processingStatus) params.processingStatus = filters.processingStatus;
         if (filters.sort) params.sort = filters.sort;
 
-        const videosRes = await listModeratorVideos(params);
+        const videosRes = await getModeratorVideoPage(params);
         if (requestSeq.current !== seq) return;
 
-        setVideos(videosRes.data?.videos ?? []);
-        setNextCursor(videosRes.data.pagination.nextCursor);
+        setVideos(videosRes.videos);
+        setNextCursor(videosRes.nextCursor);
         setState("ready");
       } catch (error) {
         if (requestSeq.current !== seq) return;
@@ -254,20 +258,20 @@ export default function ModerationPage() {
     const seq = requestSeq.current;
     setLoadingMore(true);
     try {
-      const response = await listModeratorVideos({
+      const response = await getModeratorVideoPage({
         limit: PAGE_SIZE,
         sort: filters.sort,
         search: filters.search || undefined,
-        moderationStatus: filters.moderationStatus || undefined,
+        moderationStatus: filters.moderationStatus,
         processingStatus: filters.processingStatus || undefined,
         cursor: nextCursor,
       });
       if (seq !== requestSeq.current) return;
       setVideos((previous) => [
         ...previous,
-        ...response.data.videos.filter((video) => !previous.some((item) => item.id === video.id)),
+        ...response.videos.filter((video) => !previous.some((item) => item.id === video.id)),
       ]);
-      setNextCursor(response.data.pagination.nextCursor);
+      setNextCursor(response.nextCursor);
     } catch {
       toast.error("Failed to load more videos.");
     } finally {
@@ -324,6 +328,10 @@ export default function ModerationPage() {
     filters.processingStatus !== DEFAULT_FILTERS.processingStatus ||
     filters.sort !== DEFAULT_FILTERS.sort;
 
+  const visibleVideos = videos.filter((video) =>
+    matchesModerationFilter(video, filters.moderationStatus),
+  );
+
   return (
     <div className="w-full">
       <div className="container mx-auto p-4">
@@ -358,6 +366,7 @@ export default function ModerationPage() {
                   <SelectItem value="pending">Pending</SelectItem>
                   <SelectItem value="approved">Approved</SelectItem>
                   <SelectItem value="rejected">Rejected</SelectItem>
+                  <SelectItem value="scheduled_deletion">Scheduled deletion</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -435,11 +444,11 @@ export default function ModerationPage() {
           <div className="h-64 grid place-items-center">
             <Spinner className="size-14" />
           </div>
-        ) : videos.length === 0 ? (
+        ) : visibleVideos.length === 0 ? (
           <p className="text-muted-foreground text-sm text-center py-16">No videos found.</p>
         ) : (
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2">
-            {videos.map((v) => (
+            {visibleVideos.map((v) => (
               <ModVideoCard
                 key={v.id}
                 video={v}
