@@ -97,10 +97,12 @@ test("configured public origin supports a reverse proxy and rejects foreign orig
       assert.equal(isSameOriginRequest(request(origin)), false, origin);
     }
     assert.equal(
-      isSameOriginRequest(request("https://other.test", {
-        "X-Forwarded-Host": "other.test",
-        "X-Forwarded-Proto": "https",
-      })),
+      isSameOriginRequest(
+        request("https://other.test", {
+          "X-Forwarded-Host": "other.test",
+          "X-Forwarded-Proto": "https",
+        }),
+      ),
       false,
     );
     process.env.APP_ORIGIN = "invalid";

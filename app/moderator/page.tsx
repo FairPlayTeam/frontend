@@ -9,6 +9,8 @@ import { AuthUnavailableNotice } from "@/components/app/auth/auth-unavailable-no
 import { Spinner } from "@/components/ui/spinner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Select,
   SelectContent,
@@ -28,10 +30,13 @@ import { ModVideoCard } from "@/components/app/video/mod-video-card";
 
 import {
   listModeratorVideos,
+  MODERATION_REASON_MAX_LENGTH,
+  moderationReasonSchema,
   requestModerationDeletion,
   type ModVideoItem,
   updateModeration,
 } from "@/lib/moderation";
+import { getApiErrorMessage } from "@/lib/api-error";
 import { buildServiceUnavailableHref } from "@/lib/safe-redirect";
 import { useAuth } from "@/context/auth-context";
 
@@ -72,34 +77,84 @@ export default function ModerationPage() {
   const [state, setState] = useState<LoadState>("idle");
   const [error, setError] = useState<string | null>(null);
   const [moderatingIds, setModeratingIds] = useState<Set<string>>(() => new Set());
-  const [videoToDelete, setVideoToDelete] = useState<ModVideoItem | null>(null);
+  const [pendingAction, setPendingAction] = useState<{
+    video: ModVideoItem;
+    action: "delete" | "reject";
+  } | null>(null);
+  const [reason, setReason] = useState("");
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [isSubmittingAction, setIsSubmittingAction] = useState(false);
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
   const [pendingSearch, setPendingSearch] = useState("");
 
   const requestSeq = useRef(0);
 
-  const handleConfirmDelete = async () => {
-    if (!videoToDelete) return;
-    const videoId = videoToDelete.id;
-    setVideoToDelete(null);
-
-    try {
-      const response = await requestModerationDeletion(videoId);
-      setVideos((prev) =>
-        prev.map((video) => (video.id === videoId ? response.data.video : video)),
-      );
-      toast.success("Deletion scheduled. The video will be permanently deleted after 7 days.");
-    } catch {
-      toast.error("Failed to schedule video deletion");
-    }
+  const openActionDialog = (video: ModVideoItem, action: "delete" | "reject") => {
+    setReason("");
+    setActionError(null);
+    setPendingAction({ video, action });
   };
 
-  const handleCancelDelete = () => {
-    setVideoToDelete(null);
+  const closeActionDialog = () => {
+    if (isSubmittingAction) return;
+    setPendingAction(null);
+    setReason("");
+    setActionError(null);
+  };
+
+  const handleConfirmAction = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!pendingAction || isSubmittingAction) return;
+
+    const parsedReason = moderationReasonSchema.safeParse(reason);
+    if (!parsedReason.success) {
+      setActionError(parsedReason.error.issues[0].message);
+      return;
+    }
+
+    const { video, action } = pendingAction;
+    setIsSubmittingAction(true);
+    setActionError(null);
+    setModeratingIds((prev) => new Set(prev).add(video.id));
+
+    try {
+      if (action === "delete") {
+        const response = await requestModerationDeletion(video.id, parsedReason.data);
+        setVideos((prev) =>
+          prev.map((item) => (item.id === video.id ? response.data.video : item)),
+        );
+        toast.success("Deletion scheduled. The video will be permanently deleted after 7 days.");
+      } else {
+        await updateModeration(video.id, { decision: "rejected", reason: parsedReason.data });
+        setVideos((prev) => prev.filter((item) => item.id !== video.id));
+        toast.success("Video rejected");
+      }
+      setPendingAction(null);
+      setReason("");
+    } catch (error) {
+      setActionError(
+        getApiErrorMessage(
+          error,
+          action === "delete" ? "Failed to schedule video deletion." : "Failed to reject video.",
+        ),
+      );
+    } finally {
+      setIsSubmittingAction(false);
+      setModeratingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(video.id);
+        return next;
+      });
+    }
   };
 
   const handleModerateVideo = async (videoId: string, action: "approve" | "reject") => {
     if (moderatingIds.has(videoId)) return;
+    if (action === "reject") {
+      const video = videos.find((item) => item.id === videoId);
+      if (video) openActionDialog(video, "reject");
+      return;
+    }
 
     let removedItem: ModVideoItem | null = null;
     let removedIndex = -1;
@@ -113,8 +168,8 @@ export default function ModerationPage() {
     });
 
     try {
-      await updateModeration(videoId, action);
-      toast.success(action === "approve" ? "Video approved" : "Video rejected");
+      await updateModeration(videoId, { decision: "approved" });
+      toast.success("Video approved");
     } catch {
       if (removedItem && removedIndex >= 0) {
         setVideos((prev) => {
@@ -389,7 +444,7 @@ export default function ModerationPage() {
                 key={v.id}
                 video={v}
                 user={v.user}
-                onDelete={() => setVideoToDelete(v)}
+                onDelete={() => openActionDialog(v, "delete")}
                 onModerate={handleModerateVideo}
                 isModerating={moderatingIds.has(v.id)}
               />
@@ -405,28 +460,74 @@ export default function ModerationPage() {
       ) : null}
 
       <AlertDialog
-        open={Boolean(videoToDelete)}
-        onOpenChange={(open) => !open && setVideoToDelete(null)}
+        open={Boolean(pendingAction)}
+        onOpenChange={(open) => !open && closeActionDialog()}
       >
         <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Schedule video deletion?</AlertDialogTitle>
-            <AlertDialogDescription>
-              {videoToDelete
-                ? `Are you sure you want to schedule "${
-                    videoToDelete.title || "this video"
-                  }" for deletion? It will be removed from discovery immediately and permanently deleted after 7 days.`
-                : undefined}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <Button variant="outline" onClick={handleCancelDelete}>
-              Cancel
-            </Button>
-            <Button variant="destructive" onClick={handleConfirmDelete}>
-              Schedule deletion
-            </Button>
-          </AlertDialogFooter>
+          <form
+            onSubmit={handleConfirmAction}
+            className="grid gap-6"
+            aria-busy={isSubmittingAction}
+          >
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {pendingAction?.action === "delete" ? "Schedule video deletion?" : "Reject video?"}
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                {pendingAction
+                  ? pendingAction.action === "delete"
+                    ? `Are you sure you want to schedule "${pendingAction.video.title || "this video"}" for deletion? It will be removed from discovery immediately and permanently deleted after 7 days.`
+                    : `Specify why "${pendingAction.video.title || "this video"}" should be rejected.`
+                  : undefined}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <div className="grid gap-2">
+              <Label htmlFor="moderation-reason">Reason (required)</Label>
+              <Textarea
+                id="moderation-reason"
+                name="reason"
+                value={reason}
+                onChange={(event) => {
+                  setReason(event.target.value);
+                  setActionError(null);
+                }}
+                placeholder="Explain the reason for this decision..."
+                rows={4}
+                maxLength={MODERATION_REASON_MAX_LENGTH}
+                required
+                disabled={isSubmittingAction}
+                aria-describedby="moderation-reason-limit moderation-action-error"
+                aria-invalid={Boolean(actionError)}
+              />
+              <p id="moderation-reason-limit" className="text-xs text-muted-foreground">
+                {reason.length} / {MODERATION_REASON_MAX_LENGTH} characters
+              </p>
+              <p id="moderation-action-error" role="alert" className="text-sm text-destructive">
+                {actionError}
+              </p>
+            </div>
+            <AlertDialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={closeActionDialog}
+                disabled={isSubmittingAction}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="destructive"
+                disabled={isSubmittingAction || !reason.trim()}
+              >
+                {isSubmittingAction
+                  ? "Submitting..."
+                  : pendingAction?.action === "delete"
+                    ? "Schedule deletion"
+                    : "Reject video"}
+              </Button>
+            </AlertDialogFooter>
+          </form>
         </AlertDialogContent>
       </AlertDialog>
     </div>

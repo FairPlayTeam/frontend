@@ -17,12 +17,10 @@ export const createIdleUploadRequestState = (): UploadRequestState => ({
 });
 
 export const resolveUploadErrorMessage = (error: unknown, fallback = "Something went wrong!") => {
-  const responseData = (
-    error as {
-      code?: string;
-      name?: string;
-    }
-  );
+  const responseData = error as {
+    code?: string;
+    name?: string;
+  };
 
   if (responseData?.code === "ERR_CANCELED" || responseData?.name === "CanceledError") {
     return "Upload canceled.";

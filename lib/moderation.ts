@@ -1,6 +1,16 @@
 import { api } from "./api";
 import { toPublicMediaUrl } from "./api-path";
 import type { Pagination } from "./video";
+import { z } from "zod";
+
+export const MODERATION_REASON_MAX_LENGTH = 1000;
+
+export const moderationReasonSchema = z
+  .string()
+  .trim()
+  .min(1, "A reason is required.")
+  .max(MODERATION_REASON_MAX_LENGTH, "The reason cannot exceed 1,000 characters.")
+  .refine((reason) => !reason.includes("\u0000"), "The reason cannot contain NUL characters.");
 
 export type ModVideoItem = {
   id: string;
@@ -102,11 +112,11 @@ export async function listModeratorVideos(
   };
 }
 
-export async function requestModerationDeletion(id: string) {
+export async function requestModerationDeletion(id: string, reason: string) {
   const response = await api.post<{ video: ApiModeratorVideo }>(
     `/moderation/videos/${encodeURIComponent(id)}/deletion`,
     {
-      reason: "Scheduled for deletion by moderator.",
+      reason: moderationReasonSchema.parse(reason),
     },
   );
 
@@ -116,7 +126,10 @@ export async function requestModerationDeletion(id: string) {
   };
 }
 
-export async function updateModeration(id: string, action: "approve" | "reject") {
+export async function updateModeration(
+  id: string,
+  input: { decision: "approved" } | { decision: "rejected"; reason: string },
+) {
   const response = await api.post<{
     video: {
       id: string;
@@ -124,9 +137,11 @@ export async function updateModeration(id: string, action: "approve" | "reject")
       moderationStatus: "approved" | "rejected";
       processingStatus: ModVideoItem["processingStatus"];
     };
-  }>(`/moderation/videos/${id}/moderation`, {
-    decision: action === "approve" ? "approved" : "rejected",
-    ...(action === "reject" ? { reason: "Rejected by moderator." } : {}),
+  }>(`/moderation/videos/${encodeURIComponent(id)}/moderation`, {
+    decision: input.decision,
+    ...(input.decision === "rejected"
+      ? { reason: moderationReasonSchema.parse(input.reason) }
+      : {}),
   });
-  return { ...response, data: { ...response.data, message: `Video ${action}d` } };
+  return { ...response, data: { ...response.data, message: `Video ${input.decision}` } };
 }

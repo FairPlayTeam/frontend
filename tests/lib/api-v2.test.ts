@@ -88,6 +88,68 @@ test("manual pagination uses public owner ids and passes opaque following cursor
   assert.equal(new URL(urls[2], "http://test").searchParams.get("cursorId"), sessionId);
 });
 
+test("moderation sends the moderator's reason for rejection and deletion, but not approval", async () => {
+  const [{ api }, , , , , moderation] = await modules;
+  const requests: Array<{ url: string | undefined; body: unknown }> = [];
+  const reason = "Copyright violation.\nThe creator does not own this footage.";
+  api.defaults.adapter = async (config) => {
+    requests.push({ url: config.url, body: JSON.parse(config.data) });
+    return {
+      data: {
+        video: {
+          id: sessionId,
+          publicId,
+          title: "Video",
+          ownerId: "owner",
+          username: "alice",
+          thumbnailPath: null,
+          processingStatus: "ready",
+          moderationStatus: "rejected",
+          visibility: "public",
+          deletionRequestedAt: profile.createdAt,
+          deletionReason: reason,
+          deletionOrigin: "moderator",
+          createdAt: profile.createdAt,
+        },
+      },
+      status: 200,
+      statusText: "OK",
+      headers: {},
+      config,
+    };
+  };
+
+  await moderation.updateModeration(sessionId, { decision: "rejected", reason: `  ${reason}  ` });
+  const deletion = await moderation.requestModerationDeletion(sessionId, `  ${reason}  `);
+  await moderation.updateModeration(sessionId, { decision: "approved" });
+
+  assert.deepEqual(requests, [
+    {
+      url: `/moderation/videos/${sessionId}/moderation`,
+      body: { decision: "rejected", reason },
+    },
+    { url: `/moderation/videos/${sessionId}/deletion`, body: { reason } },
+    { url: `/moderation/videos/${sessionId}/moderation`, body: { decision: "approved" } },
+  ]);
+  assert.equal(deletion.data.video.deletionReason, reason);
+});
+
+test("invalid moderation reasons never submit a rejection or deletion request", async () => {
+  const [{ api }, , , , , moderation] = await modules;
+  let requests = 0;
+  api.defaults.adapter = async () => {
+    requests += 1;
+    throw new Error("An invalid reason must not reach the backend");
+  };
+
+  for (const reason of ["", " \n\t ", "a".repeat(1001), "reason\u0000"]) {
+    await assert.rejects(moderation.updateModeration(sessionId, { decision: "rejected", reason }));
+    await assert.rejects(moderation.requestModerationDeletion(sessionId, reason));
+  }
+  assert.equal(requests, 0);
+  assert.equal(moderation.moderationReasonSchema.safeParse("a".repeat(1000)).success, true);
+});
+
 test("literal [deleted] text remains distinct from the backend's deleted-root state", async () => {
   const [{ api }, , , comments] = await modules;
   api.defaults.adapter = async (config) => ({

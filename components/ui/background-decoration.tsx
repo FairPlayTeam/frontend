@@ -99,10 +99,7 @@ interface BackgroundDecorationProps {
 
 const MOBILE_MEDIA_QUERY = "(max-width: 767px)";
 
-function BackgroundDecoration({
-  className,
-  disableOnMobile = false,
-}: BackgroundDecorationProps) {
+function BackgroundDecoration({ className, disableOnMobile = false }: BackgroundDecorationProps) {
   const [engineReady, setEngineReady] = useState(false);
   const [visible, setVisible] = useState(false);
   const [shouldRenderDecoration, setShouldRenderDecoration] = useState(!disableOnMobile);
