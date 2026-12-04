@@ -1,3 +1,4 @@
+import axios from "axios";
 import { api } from "./api";
 import { toPublicMediaUrl } from "./api-path";
 import type { Pagination } from "./video";
@@ -362,6 +363,24 @@ export async function updateProfile(data: UpdateProfileData) {
     "/auth/me",
     data,
   );
+}
+
+export async function exportUserData(currentPassword: string) {
+  passwordInputSchema.min(1, "Current password is required.").parse(currentPassword);
+
+  try {
+    return await api.post<Blob>("/auth/me/export", { currentPassword }, { responseType: "blob" });
+  } catch (error) {
+    // Blob responses also apply to API errors; decode those so the UI can show their message.
+    if (axios.isAxiosError(error) && error.response?.data instanceof Blob) {
+      try {
+        error.response.data = JSON.parse(await error.response.data.text());
+      } catch {
+        // Keep the original error when the response is not JSON.
+      }
+    }
+    throw error;
+  }
 }
 
 export async function getSessions(cursor?: { lastUsedAt: string; id: string } | null) {

@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Separator } from "@/components/ui/separator";
 import { getSessions, revokeSession, Session, User } from "@/lib/users";
+import { DataExportSection } from "./data-export-section";
 
 export default function AccountTab({ user }: { user: User }) {
   const [nextCursor, setNextCursor] = useState<{ lastUsedAt: string; id: string } | null>(null);
@@ -105,7 +106,11 @@ export default function AccountTab({ user }: { user: User }) {
         </div>
       </section>
 
-      <Separator />
+      <Separator className="border-t border-border bg-transparent data-horizontal:h-0" />
+
+      <DataExportSection />
+
+      <Separator className="border-t border-border bg-transparent data-horizontal:h-0" />
 
       {/* Sessions */}
       <section>
@@ -175,6 +180,7 @@ export default function AccountTab({ user }: { user: User }) {
           {loadingMore ? "Loading..." : "Load more sessions"}
         </Button>
       ) : null}
+
       {/* Confirm revoke dialog */}
       <AlertDialog
         open={Boolean(sessionToRevoke)}

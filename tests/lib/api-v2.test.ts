@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test, { afterEach } from "node:test";
+import { AxiosError } from "axios";
+import { getApiErrorMessage } from "../../lib/api-error";
 
 process.env.NEXT_PUBLIC_API_BASE_URL = "http://localhost:3000";
 const modules = Promise.all([
@@ -57,6 +59,53 @@ test("manual current-user mapping works without UUID and tolerates profile outag
   assert.equal(response.data.id, "alice");
   assert.equal(response.data.avatarUrl, "http://localhost:3000/profiles/alice/avatar");
   assert.equal(response.data.createdAt, undefined);
+});
+
+test("account export uses the BFF, preserves the password verbatim and returns the original file", async () => {
+  const [{ api }, users] = await modules;
+  const password = " Aa1!e\u0301 ";
+  const content = '{"user":{"username":"alice"},"comments":[{"content":"Caf\u00e9"}]}';
+  const file = new Blob([content], { type: "application/json" });
+  api.defaults.adapter = async (config) => {
+    assert.equal(config.method, "post");
+    assert.equal(config.baseURL, "/api/proxy");
+    assert.equal(config.url, "/auth/me/export");
+    assert.equal(config.withCredentials, true);
+    assert.equal(config.responseType, "blob");
+    assert.deepEqual(JSON.parse(config.data), { currentPassword: password });
+    return { data: file, status: 200, statusText: "OK", headers: {}, config };
+  };
+
+  const response = await users.exportUserData(password);
+  assert.equal(response.data, file);
+  assert.equal(await response.data.text(), content);
+});
+
+test("account export exposes backend errors received as blobs and rejects invalid passwords locally", async () => {
+  const [{ api }, users] = await modules;
+  let requests = 0;
+  api.defaults.adapter = async (config) => {
+    requests += 1;
+    throw new AxiosError("Request failed with status code 401", "ERR_BAD_REQUEST", config, null, {
+      data: new Blob([JSON.stringify({ error: "Current password is incorrect" })], {
+        type: "application/json",
+      }),
+      status: 401,
+      statusText: "Unauthorized",
+      headers: {},
+      config,
+    });
+  };
+
+  for (const password of ["", "a".repeat(73), "Aa1!\u0000password"]) {
+    await assert.rejects(users.exportUserData(password));
+  }
+  assert.equal(requests, 0);
+  await assert.rejects(users.exportUserData("WrongPassword1!"), (error) => {
+    assert.equal(getApiErrorMessage(error), "Current password is incorrect");
+    return true;
+  });
+  assert.equal(requests, 1);
 });
 
 test("manual pagination uses public owner ids and passes opaque following cursors verbatim", async () => {
